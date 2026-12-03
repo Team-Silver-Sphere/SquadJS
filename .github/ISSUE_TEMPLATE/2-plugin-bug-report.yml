@@ -1,0 +1,131 @@
+name: Plugin bug report
+description: Report a bug in one of the plugins that ships with SquadJS.
+labels: ['plugin bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. This template is for the plugins bundled with SquadJS.
+        For a third-party plugin, please report it to that plugin's author first.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched the existing issues and this bug has not been reported yet.
+          required: true
+        - label: I removed passwords, tokens and other secrets (RCON password, Discord bot token, database credentials, FTP login) from everything I paste below.
+          required: true
+
+  - type: dropdown
+    id: plugin
+    attributes:
+      label: Which plugin?
+      options:
+        - AutoKickUnassigned
+        - AutoTKWarn
+        - CBLInfo
+        - ChatCommands
+        - DBLog
+        - DiscordAdminBroadcast
+        - DiscordAdminCamLogs
+        - DiscordAdminRequest
+        - DiscordChat
+        - DiscordDebug
+        - DiscordFOBHABExplosionDamage
+        - DiscordKillFeed
+        - DiscordPlaceholder
+        - DiscordRcon
+        - DiscordRoundEnded
+        - DiscordRoundWinner
+        - DiscordServerStatus
+        - DiscordSquadCreated
+        - DiscordSubsystemRestarter
+        - DiscordTeamkill
+        - FogOfWar
+        - IntervalledBroadcasts
+        - SeedingMode
+        - SocketIOAPI
+        - TeamRandomizer
+        - Other / not listed
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: How can we make the bug happen? Include the server state if relevant, e.g. the current layer or number of players.
+      placeholder: |
+        1. Enable the plugin with ...
+        2. On the server, ...
+        3. See error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: plugin-config
+    attributes:
+      label: Plugin configuration
+      description: The plugin's entry from your `config.json`, with secrets removed.
+      render: json
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors and logs
+      description: Paste the SquadJS console output around the error. This is formatted as code automatically, so you don't need backticks.
+      render: shell
+
+  - type: input
+    id: squadjs-version
+    attributes:
+      label: SquadJS version
+      description: A release (e.g. 4.1.0) or a commit hash if you run `master`.
+    validations:
+      required: true
+
+  - type: input
+    id: squad-version
+    attributes:
+      label: Squad version
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: e.g. Windows Server 2022, Ubuntu 24.04
+    validations:
+      required: true
+
+  - type: input
+    id: node-version
+    attributes:
+      label: Node.js version
+      description: Output of `node -v`.
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Anything else?
+      description: Screenshots, other enabled plugins, or anything else that helps.

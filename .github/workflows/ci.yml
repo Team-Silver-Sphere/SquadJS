@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: yarn
+
+      # Yarn 1's --frozen-lockfile misses changes to workspace package.json files,
+      # so install normally and fail if that changed yarn.lock.
+      - name: Install dependencies
+        run: yarn install --ignore-engines --non-interactive
+
+      - name: Check yarn.lock is up to date
+        run: |
+          if [ -n "$(git status --porcelain -- yarn.lock)" ]; then
+            git diff -- yarn.lock
+            echo "::error::yarn.lock does not match package.json. Run 'yarn install --ignore-engines' and commit yarn.lock."
+            exit 1
+          fi
+
+      - name: ESLint and Prettier
+        run: yarn lint:check
+
+      - name: Issue template plugin list
+        run: node .github/scripts/check-plugin-dropdown.js
+
+  build:
+    name: Install and load plugins (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 24]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: yarn
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile --ignore-engines
+
+      # Building the config and README imports every plugin, so this also catches
+      # syntax errors and broken imports.
+      - name: Regenerate config.json and README.md
+        run: yarn build-all
+
+      - name: Check generated files are committed
+        run: |
+          if [ -n "$(git status --porcelain -- README.md config.json)" ]; then
+            git diff -- README.md config.json
+            echo "::error::README.md or config.json is out of date. Both are generated: edit squad-server/templates/readme-template.md, squad-server/templates/config-template.json or the plugin definitions instead, then run 'yarn build-all' and commit the result."
+            exit 1
+          fi
