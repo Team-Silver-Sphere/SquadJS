@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "async": "^3.2.0",
-    "chalk": "^4.1.0",
+    "chalk": "^6.0.1",
     "ftp-tail": "^2.1.1",
     "moment": "^2.29.1",
     "tail": "^2.0.4"
