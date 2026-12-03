@@ -1,0 +1,96 @@
+# Contributing to SquadJS
+
+Thanks for helping improve SquadJS. This guide covers setting up the project, the checks your
+pull request has to pass, and how releases use your pull request title.
+
+For setup or configuration questions, ask on the [SquadJS Discord](https://discord.gg/9F2Ng5C).
+Report security problems privately as described in [SECURITY.md](./SECURITY.md).
+
+## Setting up
+
+You need:
+
+- Git
+- Node.js 20 or newer
+- Yarn 1 (classic), version 1.22 or newer
+
+```sh
+git clone https://github.com/Team-Silver-Sphere/SquadJS.git
+cd SquadJS
+yarn install --ignore-engines
+```
+
+Use Yarn, not npm. SquadJS is a Yarn workspace and npm will not install it correctly.
+`--ignore-engines` is needed for now because some dependencies of the MSSQL driver (`tedious`)
+declare Node.js ranges that don't match: one only accepts Node.js 18 or older, others need
+Node.js 22 or newer. They are only loaded when you use an MSSQL database.
+
+## Making a change
+
+1. Fork the repository and create a branch from `master`.
+2. Make your change. To write or change a plugin, see the
+   [plugin guide](./squad-server/plugins/readme.md).
+3. If you changed a plugin's options or description, run `yarn build-all` and commit the
+   updated `README.md` and `config.json`. CI fails if they are out of date.
+
+   Don't edit `README.md` or `config.json` by hand: both are generated, and `yarn build-all`
+   overwrites them. Edit `squad-server/templates/readme-template.md`,
+   `squad-server/templates/config-template.json` or the plugin definitions instead.
+
+4. Run `yarn lint` to fix lint and formatting problems.
+5. Test your change, on a live Squad server if you can.
+6. Open a pull request and fill in the template.
+
+### Dependencies
+
+`yarn.lock` is committed, so everyone installs the same dependency versions. If you add, remove
+or update a dependency, commit the updated `yarn.lock` with your change. CI fails if
+`yarn.lock` doesn't match the `package.json` files.
+
+## Pull request titles
+
+Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/), and a
+check enforces it. The scope is optional but helps: use the plugin or area you changed.
+
+```
+feat(chat-commands): add command aliases
+fix(rcon): stop reconnecting after disconnect()
+docs: explain FTP log setup
+```
+
+| Type                                                                  | Use it for                             | Version bump |
+| --------------------------------------------------------------------- | -------------------------------------- | ------------ |
+| `feat`                                                                | New features and plugins               | minor        |
+| `fix`, `perf`                                                         | Bug fixes and performance improvements | patch        |
+| `chore`, `docs`, `ci`, `build`, `refactor`, `test`, `style`, `revert` | Everything else                        | patch        |
+
+Add `!` after the type or scope for a breaking change, e.g. `feat(config)!: rename option`. That
+makes the next release a major one. The `!` in the title is what counts: a `BREAKING CHANGE:`
+footer in the description, or the "Breaking change" checkbox in the template, does not change
+the version on its own.
+
+The draft release notes read the title of each merged pull request to work out the next version.
+The highest bump across the release wins. Maintainers can raise it by adding a `major`, `minor`
+or `patch` label. They also add a `core`/`plugin` label so the change is listed in the right
+section of the release notes; `chore`, `docs`, `ci` and similar types go under Maintenance
+automatically.
+
+GitHub's Revert button creates a title like `Revert "fix(rcon): ..."`. Rename it to
+`revert: fix(rcon): ...` so it passes the check.
+
+## Checks on pull requests
+
+Every pull request runs:
+
+- **Lint**: ESLint, a Prettier format check, and a check that `yarn.lock` matches the
+  `package.json` files.
+- **Generated files**: regenerates `README.md` and `config.json` and fails if they differ from
+  what's committed. Fix it by running `yarn build-all` and committing the result. If you edited
+  `README.md` directly, move that edit into `squad-server/templates/readme-template.md` first.
+- **Install and load plugins**: on Node.js 20 and 24, installs from `yarn.lock` and loads every
+  plugin, which catches syntax errors and broken imports.
+- **Issue template plugin list**: the plugin dropdown in the plugin bug report must list every
+  bundled plugin. If you add, rename or remove a plugin, update
+  `.github/ISSUE_TEMPLATE/2-plugin-bug-report.yml`.
+- **Pull request title**: must follow the format above.
+- **CodeQL**: GitHub's security analysis for JavaScript.
