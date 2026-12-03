@@ -12,7 +12,7 @@
     "graphql": "^15.4.0",
     "graphql-request": "^3.4.0",
     "mariadb": "^2.5.1",
-    "mysql2": "^2.2.5",
+    "mysql2": "^3.23.1",
     "pg": "^8.5.1",
     "pg-hstore": "^2.3.3",
     "sequelize": "^6.3.5",
