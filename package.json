@@ -14,6 +14,7 @@
     "prepare": "husky install",
     "lint": "eslint --fix . && prettier --write \"./**/*.js\"",
     "lint:check": "eslint . && prettier --check \"./**/*.js\"",
+    "test": "node --test",
     "lint-staged": "lint-staged",
     "build-config": "node squad-server/scripts/build-config-file.js",
     "build-readme": "node squad-server/scripts/build-readme.js",

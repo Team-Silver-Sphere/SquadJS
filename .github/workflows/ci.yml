@@ -48,7 +48,7 @@ jobs:
         run: node .github/scripts/check-plugin-dropdown.js
 
   build:
-    name: Install and load plugins (Node ${{ matrix.node }})
+    name: Test and build (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -67,6 +67,9 @@ jobs:
 
       - name: Install dependencies
         run: yarn install --frozen-lockfile --ignore-engines
+
+      - name: Tests
+        run: yarn test
 
       # Building the config and README imports every plugin, so this also catches
       # syntax errors and broken imports.

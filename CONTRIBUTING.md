@@ -37,7 +37,8 @@ Node.js 22 or newer. They are only loaded when you use an MSSQL database.
    overwrites them. Edit `squad-server/templates/readme-template.md`,
    `squad-server/templates/config-template.json` or the plugin definitions instead.
 
-4. Run `yarn lint` to fix lint and formatting problems.
+4. Run `yarn lint` to fix lint and formatting problems, and `yarn test` to run the tests. Add or
+   update tests for what you changed (see [Tests](#tests)).
 5. Test your change, on a live Squad server if you can.
 6. Open a pull request and fill in the template.
 
@@ -46,6 +47,28 @@ Node.js 22 or newer. They are only loaded when you use an MSSQL database.
 `yarn.lock` is committed, so everyone installs the same dependency versions. If you add, remove
 or update a dependency, commit the updated `yarn.lock` with your change. CI fails if
 `yarn.lock` doesn't match the `package.json` files.
+
+## Tests
+
+Tests use Node.js's built-in test runner (`node:test`), so they need no extra packages. Run them
+with `yarn test`. They live in `tests/`, in files ending in `.test.js`:
+
+- `tests/core/`: the ID parser and the RCON connection (packets, login, timeouts, reconnecting).
+- `tests/squad-server/`: the log-parser rules and the Squad RCON responses (chat, `ListPlayers`,
+  `ListSquads`, maps).
+- `tests/fixtures/`: Squad log lines and RCON responses the tests use.
+- `tests/helpers/`: a fake RCON server and a log-parser harness.
+
+Tests never touch the network, a real Squad server, a database or Discord. The RCON tests use an
+in-memory fake socket that answers like a Squad server.
+
+Tests marked `todo` describe known bugs: they fail today and the runner reports them without
+failing the run. When you fix one of those bugs, remove the `todo` option so the test guards the
+fix.
+
+When you fix a bug, add a test that fails without your fix. When Squad changes a log line or an
+RCON response, add the new format to the fixtures, with names, IDs and IP addresses replaced by
+made-up ones (the IPs in the fixtures are from the documentation range `192.0.2.0/24`).
 
 ## Pull request titles
 
@@ -87,8 +110,8 @@ Every pull request runs:
 - **Generated files**: regenerates `README.md` and `config.json` and fails if they differ from
   what's committed. Fix it by running `yarn build-all` and committing the result. If you edited
   `README.md` directly, move that edit into `squad-server/templates/readme-template.md` first.
-- **Install and load plugins**: on Node.js 20 and 24, installs from `yarn.lock` and loads every
-  plugin, which catches syntax errors and broken imports.
+- **Test and build**: on Node.js 20 and 24, installs from `yarn.lock`, runs `yarn test`, and
+  loads every plugin, which catches syntax errors and broken imports.
 - **Issue template plugin list**: the plugin dropdown in the plugin bug report must list every
   bundled plugin. If you add, rename or remove a plugin, update
   `.github/ISSUE_TEMPLATE/2-plugin-bug-report.yml`.

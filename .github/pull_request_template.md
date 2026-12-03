@@ -30,6 +30,6 @@ The "!" is what makes a release major; the checkbox below does not.
 
 ## Checklist
 
-- [ ] `yarn lint` passes.
+- [ ] `yarn lint` and `yarn test` pass.
 - [ ] I ran `yarn build-all` and committed the updated `README.md` and `config.json` (needed when plugin options or descriptions change).
 - [ ] No secrets, server IPs or personal config are included.
