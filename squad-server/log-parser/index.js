@@ -12,10 +12,10 @@ export default class SquadLogParser extends LogParser {
     this._rules = [];
   }
 
-  async watch() {
+  async startWatching() {
     // ? Wait for rules to be configured before hooking the log file
     await this.setupRules();
-    return super.watch();
+    return super.startWatching();
   }
 
   async setupRules() {

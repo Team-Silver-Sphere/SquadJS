@@ -45,6 +45,11 @@ export default class SquadServer extends EventEmitter {
 
     this.plugins = [];
 
+    // Set by unwatch(), so that nothing that is still running starts the polling or a connection again.
+    this.stopped = false;
+    this.restartRCONRunning = null;
+    this.restartLogParserRunning = null;
+
     this.setupRCON();
     this.setupLogParser();
 
@@ -74,6 +79,8 @@ export default class SquadServer extends EventEmitter {
   }
 
   async watch() {
+    this.stopped = false;
+
     Logger.verbose(
       'SquadServer',
       1,
@@ -90,6 +97,8 @@ export default class SquadServer extends EventEmitter {
     await this.updateLayerInformation();
     await this.updateA2SInformation();
 
+    await this.restartLogParserRunning?.catch(() => {});
+    if (this.stopped) return;
     await this.logParser.watch();
 
     Logger.verbose('SquadServer', 1, `Watching ${this.serverName}...`);
@@ -98,8 +107,17 @@ export default class SquadServer extends EventEmitter {
   }
 
   async unwatch() {
-    await this.rcon.disconnect();
-    await this.logParser.unwatch();
+    this.stopped = true;
+    clearTimeout(this.updatePlayerListTimeout);
+    clearTimeout(this.updateSquadListTimeout);
+    clearTimeout(this.updateLayerInformationTimeout);
+    clearTimeout(this.updateA2SInformationTimeout);
+
+    try {
+      await this.rcon.disconnect();
+    } finally {
+      await this.logParser.unwatch();
+    }
   }
 
   setupRCON() {
@@ -177,33 +195,50 @@ export default class SquadServer extends EventEmitter {
     });
   }
 
-  async restartRCON() {
+  // Two restarts at the same time would each leave a connection open, and every chat command would run
+  // twice. A call during a restart shares it.
+  restartRCON() {
+    if (!this.restartRCONRunning)
+      this.restartRCONRunning = this.runRestartRCON().finally(() => {
+        this.restartRCONRunning = null;
+      });
+    return this.restartRCONRunning;
+  }
+
+  async runRestartRCON() {
+    // The new instance is set first, so a connectRCON() that is still retrying stops using the old one.
+    const oldRcon = this.rcon;
+    Logger.verbose('SquadServer', 1, 'Setting up new RCON instance...');
+    this.setupRCON();
+
     try {
-      await this.rcon.disconnect();
+      await oldRcon.disconnect();
     } catch (err) {
       Logger.verbose('SquadServer', 1, 'Failed to stop RCON instance when restarting.', err);
     }
 
-    Logger.verbose('SquadServer', 1, 'Setting up new RCON instance...');
-    this.setupRCON();
     await this.connectRCON();
   }
 
   async connectRCON() {
+    const rcon = this.rcon;
     // Auto reconnect starts only after the first successful login. When SquadJS starts while the Squad server is
     // still starting (both restart together), the first attempt is refused and must be repeated here.
-    for (;;) {
+    while (!this.stopped) {
+      // A restart replaced the instance and connects the new one.
+      if (this.rcon !== rcon) return this.restartRCONRunning;
+
       try {
-        await this.rcon.connect();
+        await rcon.connect();
         return;
       } catch (err) {
         Logger.verbose(
           'SquadServer',
           1,
-          `Failed to connect to RCON. Retrying in ${this.rcon.autoReconnectDelay}ms.`,
+          `Failed to connect to RCON. Retrying in ${rcon.autoReconnectDelay}ms.`,
           err
         );
-        await delay(this.rcon.autoReconnectDelay);
+        await delay(rcon.autoReconnectDelay);
       }
     }
   }
@@ -370,12 +405,22 @@ export default class SquadServer extends EventEmitter {
     });
   }
 
-  async restartLogParser() {
+  // Same as restartRCON: two restarts at the same time would leave two log readers.
+  restartLogParser() {
+    if (!this.restartLogParserRunning)
+      this.restartLogParserRunning = this.runRestartLogParser().finally(() => {
+        this.restartLogParserRunning = null;
+      });
+    return this.restartLogParserRunning;
+  }
+
+  async runRestartLogParser() {
     try {
       await this.logParser.unwatch();
     } catch (err) {
       Logger.verbose('SquadServer', 1, 'Failed to stop LogParser instance when restarting.', err);
     }
+    if (this.stopped) return;
 
     Logger.verbose('SquadServer', 1, 'Setting up new LogParser instance...');
     this.setupLogParser();
@@ -551,6 +596,7 @@ export default class SquadServer extends EventEmitter {
 
     Logger.verbose('SquadServer', 1, `Updated player list.`);
 
+    if (this.stopped) return;
     if (this.updatePlayerListTimeout) clearTimeout(this.updatePlayerListTimeout);
     this.updatePlayerListTimeout = setTimeout(this.updatePlayerList, this.updatePlayerListInterval);
   }
@@ -585,6 +631,7 @@ export default class SquadServer extends EventEmitter {
 
     Logger.verbose('SquadServer', 1, `Updated squad list.`);
 
+    if (this.stopped) return;
     if (this.updateSquadListTimeout) clearTimeout(this.updateSquadListTimeout);
     this.updateSquadListTimeout = setTimeout(this.updateSquadList, this.updateSquadListInterval);
   }
@@ -618,6 +665,7 @@ export default class SquadServer extends EventEmitter {
 
     Logger.verbose('SquadServer', 1, `Updated layer information.`);
 
+    if (this.stopped) return;
     this.updateLayerInformationTimeout = setTimeout(
       this.updateLayerInformation,
       this.updateLayerInformationInterval
@@ -691,6 +739,7 @@ export default class SquadServer extends EventEmitter {
 
     Logger.verbose('SquadServer', 1, `Updated server information.`);
 
+    if (this.stopped) return;
     this.updateA2SInformationTimeout = setTimeout(
       this.updateA2SInformation,
       this.updateA2SInformationInterval

@@ -25,6 +25,7 @@ export default class LogParser extends EventEmitter {
     this.matchingLinesPerMinute = 0;
     this.matchingLatency = 0;
     this.parsingStatsInterval = null;
+    this.watchPromise = null;
 
     this.processLine = this.processLine.bind(this);
     this.logStats = this.logStats.bind(this);
@@ -91,7 +92,17 @@ export default class LogParser extends EventEmitter {
     return [];
   }
 
-  async watch() {
+  // Watching twice would emit every event twice, so a second call shares the first one.
+  watch() {
+    if (!this.watchPromise)
+      this.watchPromise = this.startWatching().catch((err) => {
+        this.watchPromise = null;
+        throw err;
+      });
+    return this.watchPromise;
+  }
+
+  async startWatching() {
     Logger.verbose('LogParser', 1, 'Attempting to watch log file...');
     await this.logReader.watch();
     Logger.verbose('LogParser', 1, 'Watching log file...');
@@ -119,6 +130,10 @@ export default class LogParser extends EventEmitter {
   }
 
   async unwatch() {
+    // A log reader that is still connecting cannot be stopped: it would start reading afterwards.
+    await this.watchPromise?.catch(() => {});
+    this.watchPromise = null;
+
     await this.logReader.unwatch();
 
     clearInterval(this.parsingStatsInterval);
