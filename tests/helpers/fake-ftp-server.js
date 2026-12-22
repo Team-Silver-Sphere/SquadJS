@@ -24,8 +24,16 @@ export default class FakeFTPServer {
   // files: { '/path': 'content' }, can be changed at any time.
   // dataAddress: the address that accepts the data connections and that PASV announces.
   // supportsEPSV: false for a server that only knows PASV.
-  constructor({ user, password, files, dataAddress = '127.0.0.1', supportsEPSV = true }) {
-    Object.assign(this, { user, password, files, dataAddress, supportsEPSV });
+  // encoding: of the commands, and so of the file names in them.
+  constructor({
+    user,
+    password,
+    files,
+    dataAddress = '127.0.0.1',
+    supportsEPSV = true,
+    encoding = 'utf8'
+  }) {
+    Object.assign(this, { user, password, files, dataAddress, supportsEPSV, encoding });
     this.commands = [];
     this.connections = new Set();
     this.server = net.createServer((socket) => this.onConnection(socket));
@@ -56,7 +64,7 @@ export default class FakeFTPServer {
     // One command at a time, in order, as a real server answers them.
     let queue = Promise.resolve();
     socket.on('data', (chunk) => {
-      buffered += chunk.toString('utf8');
+      buffered += chunk.toString(this.encoding);
       const lines = buffered.split('\r\n');
       buffered = lines.pop();
       for (const line of lines)

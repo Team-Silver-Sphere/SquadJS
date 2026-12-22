@@ -17,9 +17,9 @@ export default class TailLogReader {
 
     // Some servers, for example behind NAT, announce another address for the transfer. basic-ftp
     // only accepts that with an option that ftp-tail cannot set, so replace the client it created.
-    const { encoding, log } = this.reader.client.ftp;
+    const { encoding } = this.reader.client.ftp;
     this.reader.client = new FTPClient(options.ftp.timeout, { allowSeparateTransferHost: true });
-    Object.assign(this.reader.client.ftp, { encoding, log });
+    this.reader.client.ftp.encoding = encoding;
 
     if (typeof queueLine !== 'function')
       throw new Error('queueLine argument must be specified and be a function.');
