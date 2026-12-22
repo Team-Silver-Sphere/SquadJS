@@ -11,8 +11,8 @@ Report security problems privately as described in [SECURITY.md](./SECURITY.md).
 You need:
 
 - Git
-- Node.js 20 or newer
-- Yarn 1 (classic), version 1.22 or newer
+- Node.js 24 or newer (26 recommended)
+- Yarn 1 (classic), version 1.22 or newer: `npm install --global yarn`
 
 ```sh
 git clone https://github.com/Team-Silver-Sphere/SquadJS.git
@@ -22,8 +22,8 @@ yarn install --ignore-engines
 
 Use Yarn, not npm. SquadJS is a Yarn workspace and npm will not install it correctly.
 `--ignore-engines` is needed for now because some dependencies of the MSSQL driver (`tedious`)
-declare Node.js ranges that don't match: one only accepts Node.js 18 or older, others need
-Node.js 22 or newer. They are only loaded when you use an MSSQL database.
+declare Node.js ranges that don't match: one only accepts Node.js 18 or older. They are only
+loaded when you use an MSSQL database.
 
 ## Making a change
 
@@ -110,8 +110,8 @@ Every pull request runs:
 - **Generated files**: regenerates `README.md` and `config.json` and fails if they differ from
   what's committed. Fix it by running `yarn build-all` and committing the result. If you edited
   `README.md` directly, move that edit into `squad-server/templates/readme-template.md` first.
-- **Test and build**: on Node.js 20 and 24, installs from `yarn.lock`, runs `yarn test`, and
-  loads every plugin, which catches syntax errors and broken imports.
+- **Test and build**: on Node.js 24 and 26, installs from `yarn.lock`, runs `yarn test`, loads
+  the SQLite driver and every plugin, which catches syntax errors and broken imports.
 - **Issue template plugin list**: the plugin dropdown in the plugin bug report must list every
   bundled plugin. If you add, rename or remove a plugin, update
   `.github/ISSUE_TEMPLATE/2-plugin-bug-report.yml`.

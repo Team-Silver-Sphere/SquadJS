@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 24]
+        node: [24, 26]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +70,10 @@ jobs:
 
       - name: Tests
         run: yarn test
+
+      # Fails if the native part does not load on this Node.js version.
+      - name: Load the SQLite driver
+        run: node .github/scripts/check-sqlite3.js
 
       # Building the config and README imports every plugin, so this also catches
       # syntax errors and broken imports.
