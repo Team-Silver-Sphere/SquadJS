@@ -26,7 +26,8 @@ const { verbose } = Logger;
 
 before(async () => {
   Logger.verbose = (module, level, message) => logged.push(message);
-  const { private: hostKey } = utils.generateKeyPairSync('ed25519');
+  // Not ed25519: about 1 in 200 of those keys that ssh2 generates cannot be read by ssh2 itself.
+  const { private: hostKey } = utils.generateKeyPairSync('ecdsa', { bits: 256 });
   server = new Server({ hostKeys: [hostKey] }, (client) => {
     connections.add(client);
     client.on('error', () => {});
