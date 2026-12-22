@@ -568,7 +568,7 @@ export default class DBLog extends BasePlugin {
 
   async unmount() {
     this.server.removeListener('TICK_RATE', this.onTickRate);
-    this.server.removeListener('UPDATED_A2S_INFORMATION', this.onTickRate);
+    this.server.removeListener('UPDATED_A2S_INFORMATION', this.onUpdatedA2SInformation);
     this.server.removeListener('NEW_GAME', this.onNewGame);
     this.server.removeListener('PLAYER_CONNECTED', this.onPlayerConnected);
     this.server.removeListener('PLAYER_WOUNDED', this.onPlayerWounded);
