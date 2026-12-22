@@ -11,8 +11,10 @@ const __dirname = fileURLToPath(import.meta.url);
 
 // Replaces the password in a list address (ftp://user:password@host/...) with ***, so it is not logged.
 function withoutPassword(source) {
-  // An FTP password can contain unencoded special characters, so everything up to the last @ is hidden.
-  if (/^s?ftp:/.test(source)) return source.replace(/^(\w+:\/\/[^:/@]*):.*@/s, '$1:***@');
+  // An FTP password can contain unencoded special characters, so everything from the first : after
+  // ftp:// up to the last @ is hidden. The user name can contain a / or @, and the slashes can be mistyped.
+  const masked = source.replace(/^(s?ftp:[^:]*):.*@/is, '$1:***@');
+  if (masked !== source) return masked;
   try {
     const url = new URL(source);
     if (url.password) {
@@ -23,7 +25,7 @@ function withoutPassword(source) {
     // Not a valid URL; the pattern below still applies.
   }
   // An address without a parsed password, for example an FTP address without "ftp://".
-  return source.replace(/^([^:/@\s]+):[^@\s]+@/, '$1:***@');
+  return source.replace(/^([^:]+):.*@/s, '$1:***@');
 }
 
 // Splits ftp://<user>:<password>@<host>:<port>/<path>. Special characters in the user and password can

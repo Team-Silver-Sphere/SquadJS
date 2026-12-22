@@ -85,4 +85,30 @@ describe('FTP admin lists', () => {
     assert.match(logged, /user:\*\*\*@host\.invalid\/failing\.cfg/);
     assert.doesNotMatch(logged, /one|two|three|four/);
   });
+
+  test('a user name with a raw @', async (t) => {
+    const { admins, used } = await fetchFTP(t, 'ftp://me@example.com:secret@host.invalid/list.cfg');
+    assert.equal(used.host, 'host.invalid');
+    assert.equal(used.user, 'me@example.com');
+    assert.equal(used.password, 'secret');
+    assert.deepEqual(admins, PERMS);
+  });
+
+  for (const [source, shown] of [
+    ['ftp://me@example.com:S3cret@host/f1.cfg', 'ftp://me@example.com:***@host/f1.cfg'],
+    ['ftp://dom/user:S3cret@host/f2.cfg', 'ftp://dom/user:***@host/f2.cfg'],
+    ['sftp://me@example.com:S3cret@host/f3.cfg', 'sftp://me@example.com:***@host/f3.cfg'],
+    ['FTP://me@example.com:S3cret@host/f4.cfg', 'FTP://me@example.com:***@host/f4.cfg'],
+    // Mistyped addresses
+    ['ftp:/user:S3cret@host/f5.cfg', 'ftp:/user:***@host/f5.cfg'],
+    ['ftp:user:S3cret@host/f6.cfg', 'ftp:user:***@host/f6.cfg'],
+    ['ftp//user:S3cret@host/f7.cfg', 'ftp//user:***@host/f7.cfg'],
+    ['me@example.com:S3cret@host/f8.cfg', 'me@example.com:***@host/f8.cfg']
+  ]) {
+    test(`a failed fetch logs no password: ${source}`, async (t) => {
+      const { logged } = await fetchFTP(t, source, new Error(`cannot open ${source}`));
+      assert.ok(logged.includes(`Error fetching ftp admin list: ${shown}: `), logged);
+      assert.ok(!logged.includes('S3cret'), logged);
+    });
+  }
 });
