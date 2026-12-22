@@ -236,18 +236,19 @@ export default class AutoKickUnassigned extends BasePlugin {
     // tracker.warnings also counts the final warnings, so it does not tell the time left.
     let regularWarnings = 0;
 
-    // continuously warn player at rate set in options
-    tracker.warnTimerID = setInterval(async () => {
-      const msLeft = this.kickTimeout - this.warningInterval * ++regularWarnings;
+    // continuously warn player at rate set in options; an interval of 0 would warn every millisecond
+    if (this.warningInterval > 0)
+      tracker.warnTimerID = setInterval(async () => {
+        const msLeft = this.kickTimeout - this.warningInterval * ++regularWarnings;
 
-      // clear on last warning
-      if (msLeft < this.warningInterval + 1) clearInterval(tracker.warnTimerID);
+        // clear on last warning
+        if (msLeft < this.warningInterval + 1) clearInterval(tracker.warnTimerID);
 
-      const timeLeft = this.msFormat(msLeft);
-      this.server.rcon.warn(tracker.player.eosID, `${this.options.warningMessage} - ${timeLeft}`);
-      this.verbose(2, `Warning: ${tracker.player.name} (${timeLeft})`);
-      tracker.warnings++;
-    }, this.warningInterval);
+        const timeLeft = this.msFormat(msLeft);
+        this.server.rcon.warn(tracker.player.eosID, `${this.options.warningMessage} - ${timeLeft}`);
+        this.verbose(2, `Warning: ${tracker.player.name} (${timeLeft})`);
+        tracker.warnings++;
+      }, this.warningInterval);
 
     // extra warnings in the last seconds before the kick
     tracker.finalWarningTimerIDs = [];

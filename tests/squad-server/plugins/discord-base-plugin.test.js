@@ -143,6 +143,19 @@ describe('sendDiscordMessage', () => {
     assert.ok(embed.fields.every(({ name, value }) => name && value));
   });
 
+  test('drops the fields when the other parts already use up the 6000 characters', async () => {
+    const long = 'a'.repeat(5000);
+    const embed = await sendEmbed({
+      footer: { text: long },
+      author: { name: long },
+      title: long,
+      description: long,
+      fields: [{ name: 'a', value: 'b' }]
+    });
+    assert.equal(embedLength(embed), 6000);
+    assert.deepEqual(embed.fields, []);
+  });
+
   test('does not change the embed of the caller', async () => {
     const embed = { color: '#ffc40b', fields: [{ name: 'a', value: null }] };
     await sendEmbed(embed);

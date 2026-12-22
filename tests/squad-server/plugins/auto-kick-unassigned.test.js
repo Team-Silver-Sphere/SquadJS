@@ -56,6 +56,14 @@ describe('options', () => {
   });
 });
 
+test('frequencyOfWarnings 0 sends only the final warnings', async (t) => {
+  await mount(t, { unassignedTimer: 40, frequencyOfWarnings: 0, finalWarnings: [5] });
+  await wait(t, MINUTE);
+  await wait(t, 40 * SECOND);
+  assert.deepEqual(warnings(), ['00:05']);
+  assert.equal(calls('kick').length, 1);
+});
+
 test('final warnings do not change the countdown of the regular warnings', async (t) => {
   await mount(t, { unassignedTimer: 100, frequencyOfWarnings: 30, finalWarnings: [80, 45, 5] });
   const kicked = [];

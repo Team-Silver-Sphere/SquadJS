@@ -74,6 +74,7 @@ export function teamAndSquad({ teamID, squadID }) {
 
 function truncate(text, limit) {
   if (text.length <= limit) return text;
+  if (limit <= 0) return '';
   // The replace removes the first half of a character (for example an emoji) that was cut in two.
   return `${text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
 }
