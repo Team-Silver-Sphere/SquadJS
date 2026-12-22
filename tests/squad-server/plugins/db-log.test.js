@@ -395,6 +395,38 @@ describe('migration from SteamUsers to Players', () => {
   });
 });
 
+describe('foreign keys to SteamUsers on Postgres', () => {
+  test('are looked up by table, not by name, and removed once', async (t) => {
+    // Another schema can have tables and foreign keys with the same names. Sequelize finds those too.
+    const plugin = await startPlugin();
+    const queryInterface = database.getQueryInterface();
+    const byName = t.mock.method(queryInterface, 'getForeignKeyReferencesForTable', async () => []);
+    const remove = t.mock.method(queryInterface, 'removeConstraint', async () => {});
+    t.mock.method(database, 'getDialect', () => 'postgres');
+    t.mock.method(database, 'transaction', (run) => run({}));
+    const lookups = [];
+    t.mock.method(database, 'query', async (sql, { replacements }) => {
+      if (!sql.includes('pg_constraint')) return [];
+      assert.match(
+        sql,
+        /conrelid = to_regclass\(:table\) AND confrelid = to_regclass\(:steamUsers\)/
+      );
+      assert.match(replacements.steamUsers, /DBLog_SteamUsers/);
+      lookups.push(replacements.table);
+      return replacements.table.includes('DBLog_Wounds')
+        ? [{ constraintName: 'DBLog_Wounds_attacker_fkey' }]
+        : [];
+    });
+    assert.equal(await plugin.dropAllForeignKeys(), 1);
+    assert.equal(lookups.length, Object.keys(plugin.models).length);
+    assert.equal(byName.mock.callCount(), 0);
+    assert.deepEqual(
+      remove.mock.calls.map((call) => call.arguments.slice(0, 2)),
+      [['DBLog_Wounds', 'DBLog_Wounds_attacker_fkey']]
+    );
+  });
+});
+
 describe('schema option of Sequelize', () => {
   beforeEach(async () => {
     await database.close();
@@ -413,6 +445,10 @@ describe('schema option of Sequelize', () => {
     const plugin = await startPlugin();
     const verbose = t.mock.method(plugin, 'verbose', () => {});
     t.mock.method(database, 'getDialect', () => 'postgres');
+    const query = database.query.bind(database);
+    t.mock.method(database, 'query', async (sql, options) =>
+      sql.includes('pg_constraint') ? [] : query(sql, options)
+    );
     await plugin.migrateSteamUsersIntoPlayers();
     assert.match(verbose.mock.calls[0].arguments[1], /^Skipping migration .*nothing to migrate/);
   });

@@ -1077,36 +1077,58 @@ export default class DBLog extends BasePlugin {
     // Removes the foreign keys to SteamUsers, which block the events of players that are not in that table. Custom
     // plugins that extend this one can have more tables with such a key.
     const queryInterface = this.options.database.getQueryInterface();
-    const steamUsersTable = this.models.SteamUser.tableName.toLowerCase();
     let dropped = 0;
 
     for (const model of Object.values(this.models)) {
-      const tableName = model.getTableName();
-      const findForeignKeys = async () =>
-        (await queryInterface.getForeignKeyReferencesForTable(tableName)).filter(
-          (key) => key.referencedTableName.toLowerCase() === steamUsersTable
-        );
-
-      const foreignKeys = await findForeignKeys();
+      const { tableName } = model;
+      const foreignKeys = await this.findSteamUserForeignKeys(model);
       if (foreignKeys.length === 0) continue;
 
       if (this.options.database.getDialect() === 'sqlite') {
         await this.moveSQLiteForeignKeys(tableName);
-        if ((await findForeignKeys()).length > 0)
+        if ((await this.findSteamUserForeignKeys(model)).length > 0)
           throw new Error(`the foreign keys of ${tableName} have an unknown format`);
       } else {
         for (const { constraintName } of foreignKeys)
           await this.runMigrationStep(
             tableName,
-            (options) => queryInterface.removeConstraint(tableName, constraintName, options),
+            (options) =>
+              queryInterface.removeConstraint(model.getTableName(), constraintName, options),
             async () =>
-              !(await findForeignKeys()).some((key) => key.constraintName === constraintName)
+              !(
+                await this.findSteamUserForeignKeys(model)
+              ).some((key) => key.constraintName === constraintName)
           );
       }
       dropped += foreignKeys.length;
     }
 
     return dropped;
+  }
+
+  async findSteamUserForeignKeys(model) {
+    const database = this.options.database;
+    const queryInterface = database.getQueryInterface();
+    const { SteamUser } = this.models;
+
+    if (database.getDialect() === 'postgres') {
+      // getForeignKeyReferencesForTable() goes by names only, so it mixes up tables and foreign keys that have the
+      // same names in several schemas, for example of another SquadJS instance.
+      const quote = (table) => queryInterface.queryGenerator.quoteTable(table.getTableName());
+      return database.query(
+        `SELECT conname AS "constraintName" FROM pg_constraint WHERE contype = 'f' ` +
+          'AND conrelid = to_regclass(:table) AND confrelid = to_regclass(:steamUsers)',
+        {
+          replacements: { table: quote(model), steamUsers: quote(SteamUser) },
+          type: QueryTypes.SELECT
+        }
+      );
+    }
+
+    const foreignKeys = await queryInterface.getForeignKeyReferencesForTable(model.getTableName());
+    return foreignKeys.filter(
+      (key) => key.referencedTableName.toLowerCase() === SteamUser.tableName.toLowerCase()
+    );
   }
 
   async moveSQLiteForeignKeys(tableName) {
