@@ -32,6 +32,35 @@ describe('event emitter', () => {
     assert.match(logged[0], /A listener for NEW_GAME failed: Error: broken plugin\n +at /);
   });
 
+  test('the reason of an error is logged when it is not in the stack', (t) => {
+    const logged = captureLogger(t);
+    const fail = (err) => {
+      const emitter = new EventEmitter();
+      emitter.on('TICK_RATE', () => {
+        throw err;
+      });
+      emitter.emit('TICK_RATE');
+      return logged.pop();
+    };
+
+    // Like Sequelize, which replaces the stack of query errors with one that has no message.
+    const queryError = new Error('no such table: TickRates');
+    queryError.name = 'SequelizeDatabaseError';
+    queryError.stack = 'Error\n    at Query.run (query.js:1:1)';
+    queryError.original = new Error('SQLITE_ERROR: no such table: TickRates');
+    queryError.sql = 'INSERT INTO TickRates';
+    const message = fail(queryError);
+    assert.match(message, /A listener for TICK_RATE failed: /);
+    assert.match(message, /SequelizeDatabaseError/);
+    assert.match(message, /SQLITE_ERROR: no such table: TickRates/);
+    assert.match(message, /INSERT INTO TickRates/);
+
+    const fetchError = new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') });
+    assert.match(fail(fetchError), /fetch failed[^]*connect ECONNREFUSED/);
+    assert.match(fail({ code: 50013 }), /code: 50013/);
+    assert.match(fail(undefined), /failed: undefined/);
+  });
+
   test('an async listener that rejects is logged, not an unhandled rejection', async (t) => {
     const logged = captureLogger(t);
     const unhandled = [];
