@@ -19,6 +19,10 @@ const SMB_TYPES = [0xff534d42, 0xfe534d42]; // what statfs reports for SMB 1, an
 // A log begins with the time when the game started, so its first bytes show whether a file is
 // still the same log. The inode number does not: sshfs gives a new log the number of the old one,
 // and tools like rsync replace the file when they copy the same log again.
+//
+// Known limit: network mounts can show new lines late, for example up to 20 seconds on sshfs, and up
+// to a minute on SMB when another program lists the folder. If the game restarts before that, the
+// last lines of the old log are lost.
 export default class TailLogReader {
   constructor(queueLine, options = {}) {
     if (!('logDir' in options)) throw new Error(`logDir must be specified.`);
