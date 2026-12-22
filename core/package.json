@@ -10,7 +10,6 @@
     "./rcon": "./rcon.js"
   },
   "dependencies": {
-    "@logdna/tail-file": "^4.0.2",
     "async": "^3.2.0",
     "chalk": "^4.1.0",
     "ftp-tail": "^2.1.1",

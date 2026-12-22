@@ -24,7 +24,7 @@ beforeEach(async () => {
     filename: 'SquadGame.log',
     pollInterval: 10
   });
-  reader.restartDelay = 20;
+  reader.errorRetryDelay = 20;
   await reader.watch();
 });
 afterEach(async () => {
@@ -100,20 +100,85 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(2), ['one', 'two']);
   });
 
-  test('stops cleanly while a check is running and data is unread', async () => {
-    const stat = fs.promises.stat;
-    mock.method(fs.promises, 'stat', async (...args) => {
-      await delay(5);
-      return stat(...args);
+  // Makes the log folder unreadable until the returned function is called. Root can always read.
+  const canBreakAccess = process.platform !== 'win32' && process.getuid() !== 0;
+  function breakAccess() {
+    fs.chmodSync(logDir, 0);
+    return () => fs.chmodSync(logDir, 0o700);
+  }
+
+  test('does not read the log again after an outage', { skip: !canBreakAccess }, async () => {
+    fs.appendFileSync(file, 'one\n');
+    await waitForLines(1);
+    const repair = breakAccess();
+    await delay(200);
+    repair();
+    fs.appendFileSync(file, 'two\n');
+    assert.deepEqual(await waitForLines(2), ['one', 'two']);
+    await delay(100);
+    assert.equal(received.length, 2);
+  });
+
+  test('reads a new log from its start when it was replaced during an outage', async () => {
+    fs.appendFileSync(file, 'one\nunfinished');
+    await waitForLines(1);
+    await delay(50);
+    const stat = mock.method(fs.promises, 'stat', async () => {
+      throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
     });
-    for (let i = 0; i < 40; i++) {
-      fs.appendFileSync(file, `${'x'.repeat(200)}\n`.repeat(1000));
-      await delay(i % 12);
-      await reader.unwatch();
+    await delay(100);
+    fs.renameSync(file, path.join(logDir, 'SquadGame-backup.log'));
+    const lines = Array.from({ length: 50 }, (_, i) => `new line ${i}`);
+    fs.writeFileSync(file, `${lines.join('\n')}\n`);
+    stat.mock.restore();
+    assert.deepEqual(await waitForLines(52), ['one', 'unfinished', ...lines]);
+  });
+
+  test('reads a truncated log from its start', async () => {
+    fs.appendFileSync(file, 'one\n');
+    await waitForLines(1);
+    fs.writeFileSync(file, 'new\n');
+    assert.deepEqual(await waitForLines(2), ['one', 'new']);
+  });
+
+  const openLogs = () =>
+    fs.readdirSync('/proc/self/fd').filter((fd) => {
+      try {
+        return fs.readlinkSync(`/proc/self/fd/${fd}`).startsWith(logDir);
+      } catch {
+        return false;
+      }
+    }).length;
+
+  test('stops cleanly at any moment', { skip: process.platform !== 'linux' }, async () => {
+    const { stat, open } = fs.promises;
+    mock.method(fs.promises, 'stat', async (...args) => {
+      const stats = await stat(...args);
+      await delay(5);
+      return stats;
+    });
+    mock.method(fs.promises, 'open', async (...args) => {
+      const handle = await open(...args);
+      await delay(5);
+      return handle;
+    });
+    const data = `${'x'.repeat(200)}\n`.repeat(5000);
+    for (let i = 0; i < 60; i++) {
+      fs.appendFileSync(file, data);
+      if (i % 3 === 0) {
+        fs.renameSync(file, path.join(logDir, 'SquadGame-backup.log'));
+        fs.writeFileSync(file, data);
+      }
+      await delay(i % 20);
+      const stopped = reader.unwatch();
+      fs.appendFileSync(file, data);
+      await stopped;
       await reader.watch();
     }
     await reader.unwatch();
-    await delay(100);
+    for (let i = 0; i < 100 && openLogs() > 0; i++) await delay(10);
+    assert.equal(openLogs(), 0);
+
     received.length = 0;
     fs.appendFileSync(file, 'after unwatch\n');
     await delay(100);
