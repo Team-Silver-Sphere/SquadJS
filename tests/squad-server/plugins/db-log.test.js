@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import Sequelize from 'sequelize';
 
 import DBLog from '../../../squad-server/plugins/db-log.js';
-import { EOS_1, EOS_2, IP_1, STEAM_1, STEAM_2, STEAM_3 } from '../../fixtures/ids.js';
+import { EOS_1, EOS_2, EOS_3, IP_1, STEAM_1, STEAM_2, STEAM_3 } from '../../fixtures/ids.js';
 import { silenceLogger } from '../../helpers/quiet-logger.js';
 
 silenceLogger('DBLog', 'CustomDBLog');
@@ -98,6 +98,30 @@ describe('errors', () => {
     assert.equal(await plugin.models.Player.count(), 0);
     assert.equal(verbose.mock.callCount(), 0);
   });
+});
+
+describe('wounds, deaths and revives', () => {
+  const player3 = { eosID: EOS_3, steamID: STEAM_3, name: 'TestMedic', teamID: 2, squadID: 1 };
+  const playerColumns = (row, role) => ({
+    steamID: row[role],
+    eosID: row[`${role}EosID`],
+    name: row[`${role}Name`],
+    teamID: row[`${role}TeamID`],
+    squadID: row[`${role}SquadID`]
+  });
+
+  for (const [event, model, players] of [
+    ['PLAYER_WOUNDED', 'Wound', { attacker: player1, victim: player2 }],
+    ['PLAYER_DIED', 'Death', { attacker: player1, victim: player2 }],
+    ['PLAYER_REVIVED', 'Revive', { attacker: player1, victim: player2, reviver: player3 }]
+  ])
+    test(`${event} saves both IDs of every player`, async () => {
+      const plugin = await startPlugin();
+      await send(event, { time, ...players });
+      const row = await plugin.models[model].findOne({ raw: true });
+      for (const [role, player] of Object.entries(players))
+        assert.deepEqual(playerColumns(row, role), player);
+    });
 });
 
 describe('players', () => {
@@ -400,6 +424,81 @@ describe('schema option of Sequelize', () => {
     await plugin.migrateSteamUsersIntoPlayers();
     assert.match(verbose.mock.calls[0].arguments[1], /not supported on sqlite with a schema/);
   });
+});
+
+describe('migration steps', () => {
+  let plugin;
+  beforeEach(async () => {
+    plugin = await startPlugin();
+  });
+
+  for (const code of ['ER_LOCK_WAIT_TIMEOUT', 'ER_LOCK_DEADLOCK', '55P03', '40P01'])
+    test(`a step runs again after ${code}`, async (t) => {
+      const step = t.mock.fn(async () => {
+        if (step.mock.callCount() === 0) throw databaseError(code);
+      });
+      await plugin.runMigrationStep('table', step, async () => false);
+      assert.equal(step.mock.callCount(), 2);
+    });
+
+  test('a step gives up after 6 lock errors', async (t) => {
+    const step = t.mock.fn(async () => {
+      throw databaseError('ER_LOCK_WAIT_TIMEOUT');
+    });
+    await assert.rejects(plugin.runMigrationStep('table', step, async () => false));
+    assert.equal(step.mock.callCount(), 6);
+  });
+
+  test('a step does not run again after another error', async (t) => {
+    const step = t.mock.fn(async () => {
+      throw databaseError('ER_PARSE_ERROR');
+    });
+    await assert.rejects(plugin.runMigrationStep('table', step, async () => false));
+    assert.equal(step.mock.callCount(), 1);
+  });
+
+  test('a step that another instance already did counts as done', async (t) => {
+    const step = t.mock.fn(async () => {
+      throw databaseError('ER_DUP_FIELDNAME');
+    });
+    await plugin.runMigrationStep('table', step, async () => true);
+    assert.equal(step.mock.callCount(), 1);
+  });
+
+  // The queries that limit the wait for a lock, on a stubbed connection.
+  for (const [dialect, expected] of [
+    ['postgres', ["SET LOCAL lock_timeout = '5s'", 'step']],
+    [
+      'mysql',
+      [
+        'SELECT @@SESSION.lock_wait_timeout AS previous',
+        'SET SESSION lock_wait_timeout = 5',
+        'step',
+        'SET SESSION lock_wait_timeout = 31536000'
+      ]
+    ]
+  ])
+    test(`a step on ${dialect} runs with a lock timeout`, async (t) => {
+      const queries = [];
+      const transaction = {};
+      t.mock.method(database, 'getDialect', () => dialect);
+      t.mock.method(database, 'transaction', (callback) => callback(transaction));
+      t.mock.method(database, 'query', async (sql, options) => {
+        assert.equal(options.transaction, transaction);
+        queries.push(sql);
+        return [{ previous: 31536000 }];
+      });
+      const error = new Error('step failed');
+      await assert.rejects(
+        plugin.runWithLockTimeout(async (options) => {
+          assert.equal(options.transaction, transaction);
+          queries.push('step');
+          throw error;
+        }),
+        error
+      );
+      assert.deepEqual(queries, expected);
+    });
 });
 
 describe('open match at startup', () => {
