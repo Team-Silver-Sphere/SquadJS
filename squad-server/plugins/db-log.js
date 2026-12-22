@@ -605,7 +605,8 @@ export default class DBLog extends BasePlugin {
       await Player.update({ lastIP: row.lastIP }, { where: { steamID, lastIP: null } });
     }
     // The row stays without its EOS ID, because other tables can reference it. Wounds, deaths and revives
-    // reference the Steam ID, and tables of custom plugins can reference the id.
+    // reference the Steam ID, and tables of custom plugins can reference the id. They should not reference the
+    // EOS ID: the database sets such a reference to NULL here.
     await Player.update({ eosID: null }, { where });
   }
 
