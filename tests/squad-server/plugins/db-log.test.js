@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import Sequelize from 'sequelize';
 
 import DBLog from '../../../squad-server/plugins/db-log.js';
-import { EOS_1, EOS_2, EOS_3, IP_1, STEAM_1, STEAM_2, STEAM_3 } from '../../fixtures/ids.js';
+import { EOS_1, EOS_2, EOS_3, IP_1, IP_2, STEAM_1, STEAM_2, STEAM_3 } from '../../fixtures/ids.js';
 import { silenceLogger } from '../../helpers/quiet-logger.js';
 
 silenceLogger('DBLog', 'CustomDBLog');
@@ -214,6 +214,33 @@ describe('players', () => {
     await wound(player1);
     // The other row stays: a table of a custom plugin can reference its id.
     assert.deepEqual(await players(), [row, { ...row, eosID: null, steamID: null }]);
+  });
+
+  test('the row with the Steam ID keeps its IP when it gets the EOS ID of another row', async () => {
+    await plugin.models.Player.create({ steamID: STEAM_1, lastIP: IP_2 });
+    await connect(withoutSteamID, IP_1);
+    await wound(player1);
+    assert.deepEqual(await players(), [
+      { ...row, lastIP: IP_2 },
+      { ...row, eosID: null, steamID: null }
+    ]);
+  });
+
+  test('a row that gets a Steam ID in the meantime keeps it', async (t) => {
+    await connect(withoutSteamID);
+    const { Player } = plugin.models;
+    const count = Player.count.bind(Player);
+    const mock = t.mock.method(Player, 'count', async (options) => {
+      mock.mock.restore();
+      const result = await count(options);
+      await connect(player1);
+      return result;
+    });
+    await connect({ ...player1, steamID: STEAM_2 });
+    assert.deepEqual(await players(), [
+      { ...row, eosID: null },
+      { ...row, steamID: STEAM_2 }
+    ]);
   });
 
   for (const [name, error] of [
@@ -449,12 +476,23 @@ describe('migration from SteamUsers to Players', () => {
     assert.match(messages[0], /^Unable to migrate .*1 users could not be copied/);
   });
 
-  test('copies the users of every batch', async (t) => {
-    // Together with the 2 users of the old tables, these fill two batches of 1000 and a part of a third.
-    await database.query(
+  // Together with the 2 users of the old tables, these fill two batches of 1000 and a part of a third.
+  const createManyUsers = () =>
+    database.query(
       'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500) ' +
         "INSERT INTO `DBLog_SteamUsers` SELECT 'user' || i, 'Name' || i FROM n"
     );
+  async function assertAllCopied(plugin) {
+    const [missing] = await database.query(
+      'SELECT u.steamID FROM `DBLog_SteamUsers` u LEFT JOIN `DBLog_Players` p ' +
+        'ON p.steamID = u.steamID AND p.lastName = u.lastName WHERE p.id IS NULL'
+    );
+    assert.deepEqual(missing, []);
+    assert.equal(await plugin.models.Player.count(), 2502);
+  }
+
+  test('copies the users of every batch', async (t) => {
+    await createManyUsers();
     let batches = 0;
     const { plugin, messages } = await migrateWith(t, 'bulkCreate', (bulkCreate, ...args) => {
       batches++;
@@ -462,12 +500,22 @@ describe('migration from SteamUsers to Players', () => {
     });
     assert.equal(batches, 3);
     assert.match(messages.at(-1), /successful: copied 2502 users/);
-    const [missing] = await database.query(
-      'SELECT u.steamID FROM `DBLog_SteamUsers` u LEFT JOIN `DBLog_Players` p ' +
-        'ON p.steamID = u.steamID AND p.lastName = u.lastName WHERE p.id IS NULL'
-    );
-    assert.deepEqual(missing, []);
-    assert.equal(await plugin.models.Player.count(), 2502);
+    await assertAllCopied(plugin);
+  });
+
+  test('copies the other batches at the next start when it stops after the first one', async (t) => {
+    await createManyUsers();
+    let batches = 0;
+    const first = await migrateWith(t, 'bulkCreate', (bulkCreate, ...args) => {
+      if (++batches === 2) throw new Error('server has gone away');
+      return bulkCreate(...args);
+    });
+    assert.match(first.messages.at(-1), /^Unable to migrate .*server has gone away/);
+    assert.equal(await first.plugin.models.Player.count(), 1000);
+
+    const { plugin, messages } = await migrate(t, () => {});
+    assert.match(messages.at(-1), /successful: copied 1502 users/);
+    await assertAllCopied(plugin);
   });
 
   test('leaves out a user without a Steam ID', async (t) => {
@@ -537,6 +585,18 @@ describe('migration from SteamUsers to Players', () => {
     );
     assert.equal(sql, table);
     assert.equal((await database.query('PRAGMA writable_schema'))[0][0].writable_schema, 0);
+  });
+
+  test('finds the foreign keys when the server has all table names in lower case', async (t) => {
+    // lower_case_table_names on MySQL and MariaDB, the default on Windows.
+    const plugin = await startPlugin();
+    const key = { constraintName: 'key', referencedTableName: 'dblog_steamusers' };
+    const queryInterface = database.getQueryInterface();
+    t.mock.method(queryInterface, 'getForeignKeyReferencesForTable', async () => [
+      key,
+      { constraintName: 'other', referencedTableName: 'dblog_players' }
+    ]);
+    assert.deepEqual(await plugin.findSteamUserForeignKeys(plugin.models.Wound), [key]);
   });
 
   test('keeps a player who is saved while the users are copied', async (t) => {
@@ -1134,6 +1194,26 @@ describe('open match at startup', () => {
     await send('TICK_RATE');
     assert.equal((await plugin.models.TickRate.findOne()).match, null);
     assert.deepEqual((await plugin.models.Match.findOne()).endTime, later);
+  });
+
+  test('ends only the open match of its own server', async () => {
+    let plugin = await startPlugin();
+    await plugin.models.Server.create({ id: 2, name: 'Other server' });
+    await plugin.models.Match.bulkCreate([
+      { server: 1, startTime: time, endTime: time, winner: 'USA' },
+      { server: 2, startTime: time }
+    ]);
+    await plugin.unmount();
+    plugin = await restart(layer, otherLayer, later);
+    const matches = await plugin.models.Match.findAll({ order: ['id'] });
+    assert.deepEqual(
+      matches.map((match) => [match.server, match.endTime]),
+      [
+        [1, time],
+        [2, null],
+        [1, later]
+      ]
+    );
   });
 
   for (const [name, matchStartTime] of [
