@@ -11,7 +11,7 @@
     "squad-server"
   ],
   "scripts": {
-    "prepare": "node -e \"if (!process.env.CI && fs.existsSync('.git') && fs.existsSync('node_modules/husky')) require('husky/lib/commands/install').install()\"",
+    "prepare": "node -e \"if (!process.env.CI && fs.existsSync('.git') && fs.existsSync('node_modules/husky')) child_process.spawnSync('husky install', { shell: true, stdio: 'inherit' })\"",
     "lint": "eslint --fix . && prettier --write \"./**/*.js\"",
     "lint:check": "eslint . && prettier --check \"./**/*.js\"",
     "test": "node --test",

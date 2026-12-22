@@ -36,7 +36,7 @@ SquadJS relies on being able to access the Squad server log directory in order t
 #### Installation
 1. [Download SquadJS](https://github.com/Team-Silver-Sphere/SquadJS/releases/latest) and unzip the download.
 2. Open the unzipped folder in your terminal.
-3. Install the dependencies by running `npm ci --omit=dev` in your terminal. A warning about an unsupported engine for `@azure/msal-node` is expected and can be ignored.
+3. Install the dependencies by running `npm ci --omit=dev` in your terminal. A warning about an unsupported engine for `@azure/msal-node` is expected and can be ignored. Do not run `npm audit fix --force`, even if npm suggests it: it installs versions of the database packages that SquadJS does not work with.
 4. Configure the `config.json` file. See below for more details.
 5. Start SquadJS by running `node index.js` in your terminal.
 
@@ -262,7 +262,7 @@ Releases will be given a version number with the format `v{major}.{minor}.{patch
 
 Please note, `{minor}`/`{patch}` releases may still break SquadJS installations, however, this may be prevented with configuration changes and should not require custom plugins to be updated.
 
-Release version numbers and changelogs are managed by [Release Drafter](https://github.com/marketplace/actions/release-drafter) which relies on the appropriate labels being applied to pull requests. Version numbers are updated in the `package.json` file manually prior to publishing the release draft.
+Release version numbers and changelogs are managed by [Release Drafter](https://github.com/marketplace/actions/release-drafter) which relies on the appropriate labels being applied to pull requests. Version numbers are updated in the `package.json` and `package-lock.json` files prior to publishing the release draft, by running `npm version <version> --no-git-tag-version`.
 
 The above policy was written and put into effect after the release of SquadJS v2.0.5. A major version bump to SquadJS v3.0.0 was made to signify this policy taking affect and to draw a line under the previous poor management of releases and version numbers.
 
