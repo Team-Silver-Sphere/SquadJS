@@ -116,6 +116,11 @@ export default class SquadServerFactory {
           GatewayIntentBits.GuildMembers
         ]
       });
+      // discord.js also emits "error" when a messageCreate listener of a plugin rejects. An "error" event that
+      // nobody listens for ends the process.
+      connector.on(Events.Error, (err) =>
+        Logger.verbose('SquadServerFactory', 1, `Error in Discord connector ${connectorName}:`, err)
+      );
       connector.once(Events.ClientReady, (readyClient) => {
         console.log(`Ready! Logged in as ${readyClient.user.tag}`);
       });

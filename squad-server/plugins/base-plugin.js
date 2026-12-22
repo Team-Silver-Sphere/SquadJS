@@ -45,6 +45,23 @@ export default class BasePlugin {
     throw new Error('Plugin missing "static get optionSpecification()" method.');
   }
 
+  /**
+   * Wraps an event listener or timer callback so that an error in it is logged. Without this, a rejection that
+   * nobody handles ends the process.
+   * @arg {function} callback - called with this plugin as <code>this</code>.
+   * @returns {function} async function to pass to <code>on</code>, <code>removeListener</code>,
+   *   <code>setInterval</code>, etc.
+   */
+  catchErrors(callback) {
+    return async (...args) => {
+      try {
+        return await callback.apply(this, args);
+      } catch (err) {
+        this.verbose(1, `Error in ${callback.name || 'callback'}:`, err);
+      }
+    };
+  }
+
   verbose(...args) {
     Logger.verbose(this.constructor.name, ...args);
   }
