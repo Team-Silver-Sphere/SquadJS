@@ -18,6 +18,9 @@ const LAST_BYTES_SIZE = 1024;
 // Network mounts can report an old size from a cache, and sshfs gives a new log the inode number
 // of the old one. So when stat does not fit what was read, the log is opened again, and the last
 // bytes that were read show whether it is still the same log.
+//
+// Known limit: a log that is truncated and grows back to its old size within one poll, or while a
+// mount still reports the old size, loses its first lines.
 export default class TailLogReader {
   constructor(queueLine, options = {}) {
     if (!('logDir' in options)) throw new Error(`logDir must be specified.`);
