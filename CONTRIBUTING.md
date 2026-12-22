@@ -11,47 +11,62 @@ Report security problems privately as described in [SECURITY.md](./SECURITY.md).
 You need:
 
 - Git
-- Node.js 20 or newer
-- Yarn 1 (classic), version 1.22 or newer
+- Node.js 24 or newer (26 recommended)
+- npm 11 or newer, which comes with Node.js
 
 ```sh
 git clone https://github.com/Team-Silver-Sphere/SquadJS.git
 cd SquadJS
-yarn install --ignore-engines
+npm install
 ```
 
-Use Yarn, not npm. SquadJS is a Yarn workspace and npm will not install it correctly.
-`--ignore-engines` is needed for now because some dependencies of the MSSQL driver (`tedious`)
-declare Node.js ranges that don't match: one only accepts Node.js 18 or older, others need
-Node.js 22 or newer. They are only loaded when you use an MSSQL database.
+Use npm, not Yarn. SquadJS is an npm workspace: one install in the root folder covers `core` and
+`squad-server` too. If you used Yarn in this folder before, delete `node_modules` and `yarn.lock`
+first.
+
+npm warns about an unsupported engine for `@azure/msal-node`. You can ignore it: the MSSQL driver
+(`tedious`) needs that package, and it is only loaded when you use an MSSQL database.
+
+In a Git clone, `npm install` also points Git at the hooks in `.husky/`. It leaves your Git config
+alone in CI, outside a Git clone, and when you install with `--omit=dev`.
 
 ## Making a change
 
 1. Fork the repository and create a branch from `master`.
 2. Make your change. To write or change a plugin, see the
    [plugin guide](./squad-server/plugins/readme.md).
-3. If you changed a plugin's options or description, run `yarn build-all` and commit the
+3. If you changed a plugin's options or description, run `npm run build-all` and commit the
    updated `README.md` and `config.json`. CI fails if they are out of date.
 
-   Don't edit `README.md` or `config.json` by hand: both are generated, and `yarn build-all`
+   Don't edit `README.md` or `config.json` by hand: both are generated, and `npm run build-all`
    overwrites them. Edit `squad-server/templates/readme-template.md`,
    `squad-server/templates/config-template.json` or the plugin definitions instead.
 
-4. Run `yarn lint` to fix lint and formatting problems, and `yarn test` to run the tests. Add or
+4. Run `npm run lint` to fix lint and formatting problems, and `npm test` to run the tests. Add or
    update tests for what you changed (see [Tests](#tests)).
 5. Test your change, on a live Squad server if you can.
 6. Open a pull request and fill in the template.
 
 ### Dependencies
 
-`yarn.lock` is committed, so everyone installs the same dependency versions. If you add, remove
-or update a dependency, commit the updated `yarn.lock` with your change. CI fails if
-`yarn.lock` doesn't match the `package.json` files.
+`package-lock.json` is committed, so everyone installs the same dependency versions. If you add,
+remove or update a dependency, commit the updated `package-lock.json` with your change. CI fails if
+it doesn't match the `package.json` files. To add a dependency to one of the workspaces, name it:
+
+```sh
+npm install <package> --workspace squad-server
+```
+
+npm 12 only runs the install scripts of dependencies that `allowScripts` in the root `package.json`
+allows, and otherwise skips them with just a warning. `sqlite3` is allowed because its script
+downloads the prebuilt SQLite driver. The scripts of `ssh2` and `cpu-features` are off: they compile
+optional speed-ups that SFTP works without, and would need a compiler. If you add a dependency that
+needs its install script, add it to that list.
 
 ## Tests
 
 Tests use Node.js's built-in test runner (`node:test`), so they need no extra packages. Run them
-with `yarn test`. They live in `tests/`, in files ending in `.test.js`:
+with `npm test`. They live in `tests/`, in files ending in `.test.js`:
 
 - `tests/core/`: the ID parser and the RCON connection (packets, login, timeouts, reconnecting).
 - `tests/squad-server/`: the log-parser rules and the Squad RCON responses (chat, `ListPlayers`,
@@ -105,13 +120,15 @@ GitHub's Revert button creates a title like `Revert "fix(rcon): ..."`. Rename it
 
 Every pull request runs:
 
-- **Lint**: ESLint, a Prettier format check, and a check that `yarn.lock` matches the
-  `package.json` files.
+- **Lint**: ESLint, a Prettier format check, and a check that `package-lock.json` matches
+  the `package.json` files.
 - **Generated files**: regenerates `README.md` and `config.json` and fails if they differ from
-  what's committed. Fix it by running `yarn build-all` and committing the result. If you edited
+  what's committed. Fix it by running `npm run build-all` and committing the result. If you edited
   `README.md` directly, move that edit into `squad-server/templates/readme-template.md` first.
-- **Test and build**: on Node.js 20 and 24, installs from `yarn.lock`, runs `yarn test`, and
-  loads every plugin, which catches syntax errors and broken imports.
+- **Test and build**: on Node.js 24 with npm 11 and Node.js 26 with npm 12, installs from
+  `package-lock.json`, runs `npm test`, loads the SQLite driver, and loads every plugin, which
+  catches syntax errors and broken imports. It then checks that an install without development
+  dependencies (`npm ci --omit=dev`) works too.
 - **Issue template plugin list**: the plugin dropdown in the plugin bug report must list every
   bundled plugin. If you add, rename or remove a plugin, update
   `.github/ISSUE_TEMPLATE/2-plugin-bug-report.yml`.

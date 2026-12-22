@@ -96,10 +96,10 @@ body:
       required: true
 
   - type: input
-    id: yarn-version
+    id: npm-version
     attributes:
-      label: Yarn version
-      description: Output of `yarn -v`.
+      label: npm version
+      description: Output of `npm -v`.
 
   - type: textarea
     id: additional

@@ -29,19 +29,27 @@ SquadJS relies on being able to access the Squad server log directory in order t
 
 #### Prerequisites
 * Git
-* [Node.js](https://nodejs.org/en/) (20.x or newer) - [Download](https://nodejs.org/en/)
-* [Yarn](https://yarnpkg.com/) (Version 1.22.0+) - [Download](https://classic.yarnpkg.com/en/docs/install)
+* [Node.js](https://nodejs.org/en/) (24.x or newer, 26.x recommended) - [Download](https://nodejs.org/en/download)
+* npm (11.x or newer) - Included with Node.js
 * Some plugins may have additional requirements.
 
 #### Installation
 1. [Download SquadJS](https://github.com/Team-Silver-Sphere/SquadJS/releases/latest) and unzip the download.
 2. Open the unzipped folder in your terminal.
-3. Install the dependencies by running `yarn install --ignore-engines` in your terminal. Due to the use of Yarn Workspaces it is important to use `yarn install --ignore-engines` and **not** `npm install` as this will not work and will break stuff.
-Documentation has been altered slightly from the `yarn install` normal install flow. This is a stop gap until the orignal issue is corrected.
+3. Install the dependencies by running `npm ci --omit=dev` in your terminal. A warning about an unsupported engine for `@azure/msal-node` is expected and can be ignored.
 4. Configure the `config.json` file. See below for more details.
 5. Start SquadJS by running `node index.js` in your terminal.
 
 **Note** - If you are interested in testing versions of SquadJS not yet released please download/clone the `master` branch. Please also see [here](#versions-and-releases) for more information on our versions and release procedures.
+
+#### Upgrading from a version installed with Yarn
+SquadJS is now installed with npm instead of Yarn. If you installed an older version with `yarn install`:
+1. Install Node.js 24.x or newer.
+2. Back up your `config.json` and any custom plugins, then update the SquadJS files.
+3. Delete the `node_modules` folder and the `yarn.lock` file from the SquadJS folder.
+4. Run `npm ci --omit=dev`, and use npm instead of Yarn from now on.
+
+Your `config.json` and custom plugins keep working without changes. If a custom plugin needs an extra package, add it with `npm install --omit=dev <package>` in the SquadJS folder. Do this again if an update replaces `package.json`. If npm says it blocked the package's install scripts and you trust the package, run `npm install-scripts approve <package>` and then `npm rebuild <package>`.
 
 <br>
 
