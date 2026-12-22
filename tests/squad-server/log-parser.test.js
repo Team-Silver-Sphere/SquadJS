@@ -18,7 +18,7 @@ const only = (events) => {
 
 describe('rules', () => {
   test('loads every rule file in squad-server/log-parser (all files but index.js)', () => {
-    assert.equal(parser.getRules().length, 19);
+    assert.equal(parser.getRules().length, 20);
   });
 
   test('each fixture line is matched by exactly one rule', () => {
@@ -147,6 +147,18 @@ describe('simple events', () => {
     assert.deepEqual(data.location, { x: 1250.5, y: -300.25, z: 42 });
     assert.equal(data.playerName, 'TestPlayerOne');
     assert.equal(data.playerID, '42');
+    assert.equal(data.playerEOSID, EOS_1);
+    assert.equal(data.playerSteamID, STEAM_1);
+  });
+
+  test('MAP_MARKER_PLACED parses the location and the player IDs', async () => {
+    const data = only(await parseLines(parser, lines.mapMarkerPlaced));
+    assert.equal(data.chainID, 64);
+    assert.equal(data.playerName, 'TestPlayerOne');
+    assert.equal(data.playerTeamID, '1');
+    assert.equal(data.markerTeamID, '1');
+    assert.equal(data.markerType, 'BP_MapMarker_Option_Marksman');
+    assert.deepEqual(data.location, { x: -109220, y: -25138, z: 667 });
     assert.equal(data.playerEOSID, EOS_1);
     assert.equal(data.playerSteamID, STEAM_1);
   });
