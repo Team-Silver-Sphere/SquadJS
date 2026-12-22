@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, test } from 'node:test';
 
+import { captureLogger } from '../helpers/capture-logger.js';
 import { createLogParser, parseLines } from '../helpers/log-parser.js';
 import { lines, expectedEvent } from '../fixtures/log-lines.js';
 import { EOS_1, EOS_2, STEAM_1, STEAM_2, IP_1 } from '../fixtures/ids.js';
@@ -57,6 +58,25 @@ describe('rules', () => {
     );
     assert.deepEqual(events, []);
   });
+});
+
+test('an error in a rule is logged and does not stop the parser', async (t) => {
+  const logged = captureLogger(t);
+  parser._rules.unshift({
+    regex: /^\[([0-9.:-]+)]\[([ 0-9]*)]LogCustom: /,
+    onMatch: () => {
+      throw new Error('broken rule');
+    }
+  });
+  const line = '[2026.10.01-12.00.00:000][100]LogCustom: hello';
+  const events = await parseLines(parser, line, lines.serverTickRate);
+
+  assert.deepEqual(
+    events.map((e) => e.name),
+    ['TICK_RATE']
+  );
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /LogCustom: .*broken rule/);
 });
 
 describe('common fields', () => {

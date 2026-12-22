@@ -1,8 +1,7 @@
-import EventEmitter from 'events';
-
 import async from 'async';
 import moment from 'moment';
 
+import EventEmitter from '../event-emitter.js';
 import Logger from '../logger.js';
 
 import TailLogReader from './log-readers/tail.js';
@@ -59,7 +58,12 @@ export default class LogParser extends EventEmitter {
       match[1] = moment.utc(match[1], 'YYYY.MM.DD-hh.mm.ss:SSS').toDate();
       match[2] = parseInt(match[2]);
 
-      rule.onMatch(match, this);
+      // The queue drops errors, so without this log line the event would be lost without a trace.
+      try {
+        rule.onMatch(match, this);
+      } catch (err) {
+        Logger.verbose('LogParser', 1, `Failed to process line: ${match[0]}`, err);
+      }
 
       this.matchingLinesPerMinute++;
       this.matchingLatency += Date.now() - match[1];

@@ -1,8 +1,8 @@
-import EventEmitter from 'events';
 import { setTimeout as delay } from 'timers/promises';
 
 import axios from 'axios';
 
+import EventEmitter from 'core/event-emitter';
 import Logger from 'core/logger';
 import { SQUADJS_API_DOMAIN } from 'core/constants';
 

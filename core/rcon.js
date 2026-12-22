@@ -1,7 +1,7 @@
-import EventEmitter from 'events';
 import net from 'net';
 import util from 'util';
 
+import EventEmitter from './event-emitter.js';
 import Logger from './logger.js';
 
 const SERVERDATA_EXECCOMMAND = 0x02;
