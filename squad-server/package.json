@@ -9,15 +9,15 @@
     "discord.js": "^14.14.1",
     "graphql": "^15.4.0",
     "graphql-request": "^3.4.0",
-    "mariadb": "^2.5.1",
-    "mysql2": "^2.2.5",
+    "mariadb": "^3.5.5",
+    "mysql2": "~3.25.0",
     "pg": "^8.5.1",
     "pg-hstore": "^2.3.3",
     "sequelize": "^6.3.5",
     "socket.io": "^4.8.2",
     "sqlite3": "^5.0.0",
     "ssh2": "^1.15.0",
-    "tedious": "^15.1.2",
+    "tedious": "^20.5.0",
     "tinygradient": "^1.1.2"
   },
   "exports": {

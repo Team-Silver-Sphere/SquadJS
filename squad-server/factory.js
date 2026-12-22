@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
 import sequelize from 'sequelize';
 import AwnAPI from './utils/awn-api.js';
+import keepQueryResults from './utils/keep-query-results.js';
 
 import Logger from 'core/logger';
 
@@ -147,6 +148,7 @@ export default class SquadServerFactory {
         throw new Error('Unknown sequelize connector config type.');
       }
 
+      keepQueryResults(connector);
       await connector.authenticate();
       return connector;
     }
