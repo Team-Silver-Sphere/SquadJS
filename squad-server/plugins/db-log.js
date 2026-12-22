@@ -660,6 +660,9 @@ export default class DBLog extends BasePlugin {
   isOtherLayer(match) {
     // Compares only layers in the layer list: the class name from the log and the one from the list are the same
     // for those. A mod layer can be missing from the list, or be listed under another name.
+    // A new match on the same layer is not noticed. server.matchStartTime does not tell it from a match that is
+    // still running: it is the local clock minus the play time from the server, and startTime comes from the log.
+    // They differ by hours when the log has local times, or when the play time does not count from the map load.
     const { currentLayer } = this.server;
     return Boolean(
       match.layer && currentLayer?.classname && currentLayer.classname !== match.layerClassname

@@ -851,6 +851,7 @@ describe('open match at startup', () => {
   }
 
   test('continues when the server is still on the same layer', async () => {
+    // The start time can be hours later for the same match, for example when the log has local times.
     const plugin = await restart(layer, layer, later);
     await send('TICK_RATE');
     assert.equal((await plugin.models.TickRate.findOne()).match, 1);
