@@ -30,14 +30,14 @@ beforeEach(async () => {
   logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'squadjs-tail-'));
   file = path.join(logDir, 'SquadGame.log');
   backup = path.join(logDir, 'SquadGame-backup.log');
-  fs.writeFileSync(file, 'written before the start\n'.repeat(50)); // more than LAST_BYTES_SIZE
+  fs.writeFileSync(file, 'written before the start\n'.repeat(50)); // more than HEAD_SIZE
   received = [];
   reader = new TailLogReader((line) => received.push(line), {
     logDir,
     filename: 'SquadGame.log',
     pollInterval: 10
   });
-  reader.errorRetryDelay = 20;
+  reader.errorRetryDelay = 40;
   await reader.watch();
 });
 afterEach(async () => {
@@ -68,9 +68,11 @@ function moveLog(newLog) {
 const newLines = Array.from({ length: 200 }, (_, i) => `new line ${i}`);
 const longLog = `${newLines.join('\n')}\n`;
 
-const fail = (code) => async () => {
-  throw Object.assign(new Error(`${code}: test`), { code });
-};
+const fail =
+  (syscall, code = 'EIO') =>
+  async () => {
+    throw Object.assign(new Error(`${code}: ${syscall}`), { code, syscall });
+  };
 
 describe('TailLogReader', () => {
   test('reads only lines written after the start', async () => {
@@ -102,13 +104,8 @@ describe('TailLogReader', () => {
     await waitForLines(1);
     await delay(50);
 
-    const stat = fs.promises.stat;
-    const mocked = mock.method(fs.promises, 'stat', async (...args) => {
-      if (mocked.mock.callCount() === 0)
-        throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
-      return stat(...args);
-    });
-    for (let i = 0; i < 200 && mocked.mock.callCount() === 0; i++) await delay(5);
+    const stat = mock.method(fs.promises, 'stat', fail('stat'), { times: 1 });
+    await waitFor(() => stat.mock.callCount() > 0);
     fs.appendFileSync(file, 'line\ntwo\n');
 
     assert.deepEqual(await waitForLines(3), ['one', 'half a line', 'two']);
@@ -160,14 +157,22 @@ describe('TailLogReader', () => {
   });
 
   test('reads a new log from its start when it was replaced during an outage', async () => {
-    fs.appendFileSync(file, 'one\nunfinished');
+    // The last line has no line break, and even its last character is incomplete.
+    fs.appendFileSync(file, Buffer.from('one\nunfinished 王').subarray(0, -1));
     await waitForLines(1);
     await delay(50);
-    const stat = mock.method(fs.promises, 'stat', fail('EIO'));
+    const stat = mock.method(fs.promises, 'stat', fail('stat'));
     await delay(100);
     moveLog(longLog);
     stat.mock.restore();
-    assert.deepEqual(await waitForLines(202), ['one', 'unfinished', ...newLines]);
+    assert.deepEqual(await waitForLines(202), ['one', 'unfinished \ufffd', ...newLines]);
+  });
+
+  test('reads a new log that has the size of the old one', async () => {
+    await delay(50); // until the reader knows the size
+    const { size } = fs.statSync(file);
+    moveLog('new\n'.padStart(size, 'x'));
+    assert.deepEqual(await waitForLines(1), ['new'.padStart(size - 1, 'x')]);
   });
 
   test('reads a truncated log from its start', async () => {
@@ -177,18 +182,45 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(2), ['one', 'new']);
   });
 
-  test('reads a new log from its start when it begins like the old one', async () => {
-    fs.appendFileSync(file, 'one\n');
-    await waitForLines(1);
-    const oldLog = fs.readFileSync(file, 'utf8');
-    moveLog(`${oldLog}two\n`);
-    assert.deepEqual(await waitForLines(53), ['one', ...oldLog.split('\n', 51), 'two']);
+  test('reads a truncated log that is already longer than before', async () => {
+    fs.writeFileSync(file, longLog);
+    assert.deepEqual(await waitForLines(200), newLines);
   });
+
+  test('continues with the same log when a tool copies it again', async () => {
+    moveLog('one\n');
+    await waitForLines(1);
+    // rsync replaces the file, cp empties it first.
+    moveLog('one\ntwo\n');
+    await waitForLines(2);
+    fs.writeFileSync(file, '');
+    await delay(50);
+    fs.writeFileSync(file, 'one\ntwo\nthree\n');
+    await waitForLines(3);
+    await delay(50);
+    assert.deepEqual(received, ['one', 'two', 'three']);
+  });
+
+  for (const end of ['', '\0\0\0\0'])
+    test(`does not read a log again that lost its end in a crash${
+      end && ' to NUL bytes'
+    }`, async () => {
+      fs.appendFileSync(file, 'one\ntwo\n');
+      await waitForLines(2);
+      const stat = mock.method(fs.promises, 'stat', fail('stat'));
+      await delay(50);
+      fs.truncateSync(file, fs.statSync(file).size - 4);
+      fs.appendFileSync(file, end);
+      stat.mock.restore();
+      await delay(100);
+      moveLog('new\n');
+      assert.deepEqual(await waitForLines(3), ['one', 'two', 'new']);
+    });
 
   test('reads the end of the old log when it was moved while stat failed', async () => {
     fs.appendFileSync(file, 'one\n');
     await waitForLines(1);
-    const stat = mock.method(fs.promises, 'stat', fail('EIO'));
+    const stat = mock.method(fs.promises, 'stat', fail('stat'));
     await delay(50);
     fs.appendFileSync(file, 'last line of the old log\n');
     moveLog('new\n');
@@ -197,9 +229,21 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(3), ['one', 'last line of the old log', 'new']);
   });
 
+  test('reads the end of the old log when it is moved just after an error', async () => {
+    const { open } = fs.promises;
+    mock.method(fs.promises, 'open', async (...args) => {
+      await delay(50);
+      return open(...args);
+    });
+    mock.method(fs.promises, 'stat', fail('stat'), { times: 1 });
+    await delay(60);
+    fs.appendFileSync(file, 'last line of the old log\n');
+    moveLog('new\n');
+    assert.deepEqual(await waitForLines(2), ['last line of the old log', 'new']);
+  });
+
   test('reads the end of the old log when a read failed', async () => {
-    reader.errorRetryDelay = 100;
-    const failOnce = () => mock.method(openedFiles.at(-1), 'read', fail('EIO'), { times: 1 });
+    const failOnce = () => mock.method(openedFiles.at(-1), 'read', fail('read'), { times: 1 });
 
     const read = failOnce();
     fs.appendFileSync(file, 'one\n');
@@ -215,7 +259,7 @@ describe('TailLogReader', () => {
   });
 
   test('closes the log on EPERM, so that Windows can finish deleting it', async () => {
-    const stat = mock.method(fs.promises, 'stat', fail('EPERM'));
+    const stat = mock.method(fs.promises, 'stat', fail('stat', 'EPERM'));
     await waitFor(() => !openedFiles.some(isOpen));
     assert.ok(!openedFiles.some(isOpen));
     fs.appendFileSync(file, 'one\n');
@@ -266,43 +310,17 @@ describe('TailLogReader', () => {
     assert.deepEqual(received, ['last line of the old log', ...newLines]);
   });
 
-  test('reads no further than the size that stat reported', async () => {
-    let cached = fs.statSync(file, { bigint: true });
-    changeStats(() => cached);
-    await delay(50);
-    fs.appendFileSync(file, 'one\n');
-    cached = fs.statSync(file, { bigint: true });
-    fs.appendFileSync(file, 'two\n');
-    await waitForLines(1);
-    await delay(50);
-    assert.deepEqual(received, ['one']);
-
-    // Only a log that was moved is read to its real end.
-    moveLog('three\n');
-    cached = fs.statSync(file, { bigint: true });
-    fs.appendFileSync(file, 'four\n');
-    await waitForLines(3);
-    await delay(50);
-    assert.deepEqual(received, ['one', 'two', 'three']);
-    cached = fs.statSync(file, { bigint: true });
-    assert.deepEqual(await waitForLines(4), ['one', 'two', 'three', 'four']);
-  });
-
   test('does not read the log again when an old size comes from a cache', async () => {
+    const cached = fs.statSync(file, { bigint: true });
     fs.appendFileSync(file, 'one\n');
     await waitForLines(1);
-    const cached = fs.statSync(file, { bigint: true });
-    // A log that is missing is read to its real end, so further than the cached size.
-    fs.renameSync(file, backup);
-    fs.appendFileSync(backup, 'two\n');
-    await waitForLines(2);
     changeStats(() => cached);
-    fs.renameSync(backup, file);
-    await delay(100);
-    assert.deepEqual(received, ['one', 'two']);
+    await delay(50);
     mock.restoreAll();
-    fs.appendFileSync(file, 'three\n');
-    assert.deepEqual(await waitForLines(3), ['one', 'two', 'three']);
+    fs.appendFileSync(file, 'two\n');
+    await waitForLines(2);
+    await delay(50);
+    assert.deepEqual(received, ['one', 'two']);
   });
 
   for (const isMoved of [false, true])
@@ -339,12 +357,23 @@ describe('TailLogReader', () => {
     fs.appendFileSync(file, 'one\n');
     await waitForLines(1);
     // As on sshfs after a reconnect.
-    mock.method(openedFiles.at(-1), 'read', fail('EIO'));
+    mock.method(openedFiles.at(-1), 'read', fail('read'));
     fs.appendFileSync(file, 'two\n');
     await waitForLines(2);
-    mock.method(openedFiles.at(-1), 'read', fail('EIO'));
+    mock.method(openedFiles.at(-1), 'read', fail('read'));
     moveLog(longLog);
     assert.deepEqual(await waitForLines(202), ['one', 'two', ...newLines]);
+  });
+
+  test('does not open or read the log while nothing changes', async () => {
+    moveLog('new\n');
+    await waitForLines(1);
+    fs.truncateSync(file, 2); // also when the size does not fit what was read
+    await delay(50);
+    const open = mock.method(fs.promises, 'open');
+    const read = mock.method(openedFiles.at(-1), 'read');
+    await delay(100);
+    assert.equal(open.mock.callCount() + read.mock.callCount(), 0);
   });
 
   // Windows cannot overwrite the backup while the reader still has it open.

@@ -8,19 +8,16 @@ import Logger from '../../logger.js';
 const DEFAULT_POLL_INTERVAL = 100;
 const ERROR_RETRY_DELAY = 1000;
 const BUFFER_SIZE = 64 * 1024;
-const LAST_BYTES_SIZE = 1024;
+const HEAD_SIZE = 1024;
 
-// Follows the log file by inode. When the game moves the log to a backup file on a restart, the
+// Follows the log across restarts of the game. When the game moves the log to a backup file, the
 // rest of the old file is read through its open file handle, then the new file from its start.
-// The file is polled, because fs.watch can miss changes on network and container mounts. One
-// check is one stat call.
+// The log is polled, because fs.watch can miss changes on network and container mounts. A check
+// without changes is one stat call.
 //
-// Network mounts can report an old size from a cache, and sshfs gives a new log the inode number
-// of the old one. So when stat does not fit what was read, the log is opened again, and the last
-// bytes that were read show whether it is still the same log.
-//
-// Known limit: a log that is truncated and grows back to its old size within one poll, or while a
-// mount still reports the old size, loses its first lines.
+// A log begins with the time when the game started, so its first bytes show whether a file is
+// still the same log. The inode number does not: sshfs gives a new log the number of the old one,
+// and tools like rsync replace the file when they copy the same log again.
 export default class TailLogReader {
   constructor(queueLine, options = {}) {
     if (!('logDir' in options)) throw new Error(`logDir must be specified.`);
@@ -51,9 +48,10 @@ export default class TailLogReader {
       stopped: false,
       wake: null,
       file: null,
-      inode: null, // null when the next check has to open the log again
+      inode: null, // the inode number and size that stat reported at the last check
+      size: null,
       position: 0,
-      lastBytes: Buffer.alloc(0), // the bytes before the position, up to LAST_BYTES_SIZE
+      head: Buffer.alloc(0), // the first bytes of the log, up to HEAD_SIZE
       buffer: Buffer.alloc(BUFFER_SIZE),
       decoder: new StringDecoder('utf8'),
       line: '',
@@ -62,11 +60,16 @@ export default class TailLogReader {
     this.session = session;
 
     // Lines written before the start are not read. A log that cannot be opened rejects here.
-    const { file, stats, lastBytes } = await this.openFile();
-    session.file = file;
-    session.inode = stats.ino;
-    session.position = Number(stats.size);
-    session.lastBytes = lastBytes;
+    session.file = await fs.promises.open(this.filePath, 'r');
+    try {
+      const { ino, size } = await session.file.stat({ bigint: true });
+      session.inode = ino;
+      session.position = Number(size);
+      session.head = await this.readHead(session);
+    } catch (error) {
+      await this.closeFile(session);
+      throw error;
+    }
 
     // Not awaited: it runs until unwatch(), and handles its own errors.
     this.run(session);
@@ -87,14 +90,17 @@ export default class TailLogReader {
         await this.check(session);
         session.lastError = null;
       } catch (error) {
-        this.logError(session, error);
-        // The open file can be unusable after an error, so the next check opens the log again. The
-        // file is kept until then: if the log is moved in the meantime, only it has the last lines.
-        session.inode = null;
-        // Not on EPERM: Windows can report that for a deleted log until every program closed it,
-        // and the game cannot create a new one before that.
-        if (error.code === 'EPERM') await this.closeFile(session);
-        delay = this.errorRetryDelay;
+        // The log is missing for a moment while the game replaces it.
+        if (error.code !== 'ENOENT') {
+          // The file stays open: if the log is moved in the meantime, only this file has the last
+          // lines. It is only opened again when reading fails twice, for example on sshfs after a
+          // reconnect. Windows can report EPERM for a deleted log until every program closed it,
+          // and the game cannot create a new one before that.
+          const isUnusable = error.syscall === 'read' && session.lastError;
+          if (isUnusable || error.code === 'EPERM') await this.closeFile(session);
+          this.logError(session, error);
+          delay = this.errorRetryDelay;
+        }
       }
       if (!session.stopped)
         await new Promise((resolve) => {
@@ -109,63 +115,33 @@ export default class TailLogReader {
   }
 
   async check(session) {
-    try {
-      const stats = await fs.promises.stat(this.filePath, { bigint: true });
-      if (stats.ino === session.inode && stats.size >= session.position) {
-        await this.readToEnd(session, Number(stats.size));
-        // The open file can be shorter: then the log is a new file with the same inode number.
-        if (session.stopped || session.position >= stats.size) return;
-      }
-      await this.reopen(session);
-    } catch (error) {
-      // The log is missing for a moment while the game replaces it.
-      if (error.code !== 'ENOENT') throw error;
-      await this.readToEnd(session);
-    }
-  }
+    const stats = await fs.promises.stat(this.filePath, { bigint: true });
+    const size = Number(stats.size);
+    if (stats.ino === session.inode && size === session.size) return;
 
-  async reopen(session) {
-    // Lines can be written to the old file until just before it is moved. They are read before the
-    // log is opened again, because on sshfs the old and the new file share one cache.
-    try {
-      const { file, position } = session;
-      if (file && this.isSameLog(session, await this.readLastBytes(file, position)))
-        await this.readToEnd(session);
-      else await this.closeFile(session); // truncated
-    } catch (error) {
-      // The next check tries the old file once more.
-      if (session.inode !== null) throw error;
-      this.logError(session, error);
+    // Lines can be written to the old file until just before it is moved, so it is read once more.
+    const isReplaced = stats.ino !== session.inode || size < session.position;
+    if (session.file) await this.readNewLines(session);
+    if (session.stopped) return;
+
+    // The open file can also have less than stat reported, because on sshfs a new log has the inode
+    // number of the old one.
+    if (isReplaced || session.position < size) {
+      // The old file is closed first, because on sshfs the new one would show its content.
       await this.closeFile(session);
+      session.file = await fs.promises.open(this.filePath, 'r');
+      if (!(await this.readNewLines(session))) {
+        this.startFromZero(session);
+        await this.readNewLines(session);
+      }
     }
-
-    const { file, stats, lastBytes } = await this.openFile(session.position);
-    const isOtherFile = session.inode !== null && stats.ino !== session.inode;
-    await this.closeFile(session);
-    session.file = file;
     session.inode = stats.ino;
-
-    if (isOtherFile || !this.isSameLog(session, lastBytes)) this.startFromZero(session);
-    await this.readToEnd(session, Number(stats.size));
-  }
-
-  // Also reads the last bytes before the position, or before the end of the file without one.
-  async openFile(position) {
-    const file = await fs.promises.open(this.filePath, 'r');
-    try {
-      const stats = await file.stat({ bigint: true });
-      const lastBytes = await this.readLastBytes(file, position ?? Number(stats.size));
-      return { file, stats, lastBytes };
-    } catch (error) {
-      await file.close();
-      throw error;
-    }
+    session.size = size;
   }
 
   async closeFile(session) {
     const { file } = session;
     session.file = null;
-    session.inode = null;
     try {
       await file?.close();
     } catch (error) {
@@ -173,30 +149,26 @@ export default class TailLogReader {
     }
   }
 
-  async readLastBytes(file, position) {
-    const length = Math.min(position, LAST_BYTES_SIZE);
-    const start = position - length;
-    const { bytesRead, buffer } = await file.read(Buffer.alloc(length), 0, length, start);
+  async readHead({ file, position }) {
+    const length = Math.min(position, HEAD_SIZE);
+    const { bytesRead, buffer } = await file.read(Buffer.alloc(length), 0, length, 0);
     return buffer.subarray(0, bytesRead);
   }
 
-  // Whether a file with these bytes before the position is the log that was read. A stat of the
-  // open file cannot tell: sshfs answers it by path, so it already describes the new file.
-  isSameLog({ position, lastBytes }, bytes) {
-    return bytes.length === Math.min(position, LAST_BYTES_SIZE) && bytes.equals(lastBytes);
-  }
+  // Returns false without reading further when the open file is not the log that was read before.
+  async readNewLines(session) {
+    // A shorter file is the same log too: its size can come from a cache, it can have lost its end
+    // in a crash, or a tool is just copying it.
+    const head = await this.readHead(session);
+    if (!head.equals(session.head.subarray(0, head.length))) return false;
 
-  // The limit is the size that stat reported. After reading past it, a later size from a cache
-  // would not fit what was read. A file that was moved has no limit and is read to its real end.
-  async readToEnd(session, limit = Infinity) {
-    while (session.file && !session.stopped && session.position < limit) {
-      const { buffer, position } = session;
-      const length = Math.min(buffer.length, limit - position);
-      const { bytesRead } = await session.file.read(buffer, 0, length, position);
-      if (bytesRead === 0 || session.stopped) return;
+    while (!session.stopped) {
+      const { file, buffer, position } = session;
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, position);
+      if (bytesRead === 0) break;
       const bytes = buffer.subarray(0, bytesRead);
       session.position += bytesRead;
-      session.lastBytes = Buffer.concat([session.lastBytes, bytes]).subarray(-LAST_BYTES_SIZE);
+      session.head = Buffer.concat([session.head, bytes]).subarray(0, HEAD_SIZE);
 
       // Not readline: it also splits lines at a lone \r and at U+2028 and U+2029, which player
       // names can contain.
@@ -205,16 +177,16 @@ export default class TailLogReader {
       session.line = lines.pop();
       for (const line of lines) this.emitLine(session, line);
     }
+    return true;
   }
 
   startFromZero(session) {
     // The last line of the old file can lack a line break. After it, sshfs can return NUL bytes up
-    // to the size of the new file.
+    // to the size of the new file. end() also resets the decoder.
     const line = (session.line + session.decoder.end()).replace(/\0+$/, '');
-    session.decoder = new StringDecoder('utf8');
     session.line = '';
     session.position = 0;
-    session.lastBytes = Buffer.alloc(0);
+    session.head = Buffer.alloc(0);
     if (line !== '') this.emitLine(session, line);
   }
 
