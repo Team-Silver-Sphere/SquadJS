@@ -423,6 +423,16 @@ describe('migration from SteamUsers to Players', () => {
     assert.equal(await plugin.models.Player.count(), 2502);
   });
 
+  test('leaves out a user without a Steam ID', async (t) => {
+    // SQLite allows NULL in this primary key.
+    await database.query("INSERT INTO `DBLog_SteamUsers` VALUES (NULL, 'NoSteamID')");
+    const { plugin, messages } = await migrate(t, () => {});
+    assert.deepEqual(messages, [
+      'Migration from SteamUsers to Players successful: copied 2 users and removed 7 foreign keys.'
+    ]);
+    assert.deepEqual(await steamIDs(plugin), [STEAM_1, STEAM_3]);
+  });
+
   for (const code of ['ER_TABLEACCESS_DENIED_ERROR', '42501'])
     test(`removes the foreign keys without the right to create a table (${code})`, async (t) => {
       const denyCreate = ({ models }) =>

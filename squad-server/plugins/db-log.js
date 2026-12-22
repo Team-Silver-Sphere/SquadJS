@@ -1118,11 +1118,12 @@ export default class DBLog extends BasePlugin {
     }
 
     let copied = 0;
-    let lastSteamID = null;
+    // On SQLite a user can have no Steam ID. NULL is not greater than '', so such a row is left out.
+    let lastSteamID = '';
 
     for (;;) {
       const users = await SteamUser.findAll({
-        where: lastSteamID === null ? {} : { steamID: { [Op.gt]: lastSteamID } },
+        where: { steamID: { [Op.gt]: lastSteamID } },
         order: ['steamID'],
         limit: MIGRATION_BATCH_SIZE,
         raw: true
