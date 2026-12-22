@@ -50,8 +50,8 @@ const events = {
 const send = (event, data = events[event]) =>
   Promise.all(server.listeners(event).map((listener) => listener(data)));
 
-const databaseError = (code) =>
-  new Sequelize.DatabaseError(Object.assign(new Error(`failed with ${code}`), { code }));
+const databaseError = (code, sql) =>
+  new Sequelize.DatabaseError(Object.assign(new Error(`failed with ${code}`), { code, sql }));
 
 describe('unmount', () => {
   test('removes every listener', async () => {
@@ -644,6 +644,90 @@ describe('EOS ID columns of an existing database', () => {
       throw new Error('server has gone away');
     });
     await assert.rejects(plugin.addEosIDColumns(), /server has gone away/);
+  });
+
+  test('stop the start when another query locks the table', async (t) => {
+    const plugin = await startPlugin();
+    await removeColumns(plugin);
+    t.mock.method(database.getQueryInterface(), 'addColumn', async () => {
+      throw databaseError('ER_LOCK_WAIT_TIMEOUT');
+    });
+    await assert.rejects(plugin.addEosIDColumns(), /failed with ER_LOCK_WAIT_TIMEOUT/);
+  });
+
+  describe('when the database user may not change the tables', () => {
+    // Starts the plugin on tables like the ones of v4.2.0, which have neither the columns nor the indexes that sync()
+    // adds. Returns it with the messages it logged.
+    async function startWithout(t, methods, code) {
+      const queryInterface = database.getQueryInterface();
+      const oldPlugin = await startPlugin();
+      await oldPlugin.unmount();
+      await removeColumns(oldPlugin);
+      for (const table of ['DBLog_Players', 'DBLog_Wounds', 'DBLog_Deaths', 'DBLog_Revives'])
+        for (const index of await queryInterface.showIndex(table))
+          if (!index.unique) await database.query(`DROP INDEX \`${index.name}\``);
+
+      const messages = [];
+      t.mock.method(DBLog.prototype, 'verbose', (level, message) => messages.push(message));
+      for (const method of methods)
+        t.mock.method(queryInterface, method, async () => {
+          throw databaseError(code);
+        });
+      const plugin = await startPlugin();
+      return { plugin, messages };
+    }
+
+    async function saveEvents({ Player, Wound, Death, Revive }) {
+      for (const event of Object.keys(events)) await send(event);
+      assert.equal(await Player.count(), 2);
+      for (const model of [Wound, Death, Revive]) assert.equal(await model.count(), 1);
+    }
+
+    for (const code of ['ER_TABLEACCESS_DENIED_ERROR', '42501'])
+      test(`rows are saved without them after ${code}`, async (t) => {
+        const { plugin, messages } = await startWithout(t, ['addColumn', 'addIndex'], code);
+        for (const table of ['DBLog_Wounds', 'DBLog_Deaths', 'DBLog_Revives'])
+          assert.ok(
+            messages.includes(
+              `Unable to add EOS ID columns to ${table}: failed with ${code}. No EOS IDs are saved in this table.`
+            )
+          );
+        await saveEvents(plugin.models);
+        assert.equal((await plugin.models.Wound.findOne()).victimEosID, undefined);
+      });
+
+    test('rows are saved with them when only the indexes can not be added', async (t) => {
+      const { plugin, messages } = await startWithout(t, ['addIndex'], '42501');
+      for (const table of ['DBLog_Players', 'DBLog_Wounds', 'DBLog_Deaths', 'DBLog_Revives'])
+        assert.ok(
+          messages.includes(
+            `Unable to add indexes to ${table}: failed with 42501. Continuing without them.`
+          )
+        );
+      assert.ok(!messages.some((message) => message.includes('No EOS IDs')));
+      await saveEvents(plugin.models);
+      assert.equal((await plugin.models.Wound.findOne()).victimEosID, EOS_2);
+    });
+
+    test('a missing table stops the start', async (t) => {
+      await (await startPlugin()).unmount();
+      await database.query('DROP TABLE `DBLog_Revives`');
+      const query = database.query.bind(database);
+      t.mock.method(database, 'query', async (sql, options) => {
+        if (sql.includes('CREATE TABLE')) throw databaseError('42501', sql);
+        return query(sql, options);
+      });
+      await assert.rejects(startPlugin(), /failed with 42501/);
+    });
+
+    test('another error stops the start', async (t) => {
+      await (await startPlugin()).unmount();
+      await database.query('DROP INDEX `d_b_log__players_eos_i_d`');
+      t.mock.method(database.getQueryInterface(), 'addIndex', async () => {
+        throw databaseError('ER_LOCK_WAIT_TIMEOUT');
+      });
+      await assert.rejects(startPlugin(), /failed with ER_LOCK_WAIT_TIMEOUT/);
+    });
   });
 });
 

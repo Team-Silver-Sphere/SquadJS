@@ -614,11 +614,25 @@ export default class DBLog extends BasePlugin {
     await this.models.TickRate.sync();
     await this.models.PlayerCount.sync();
     await this.models.SteamUser.sync();
-    await this.models.Player.sync();
+    await this.syncTable(this.models.Player);
     await this.addEosIDColumns();
-    await this.models.Wound.sync();
-    await this.models.Death.sync();
-    await this.models.Revive.sync();
+    await this.syncTable(this.models.Wound);
+    await this.syncTable(this.models.Death);
+    await this.syncTable(this.models.Revive);
+  }
+
+  async syncTable(model) {
+    try {
+      await model.sync();
+    } catch (error) {
+      // sync() adds missing indexes to an existing table, which the database user may not have the right to do. Rows
+      // can be saved without the indexes, but not without the table.
+      if (!this.isPermissionError(error) || error.sql?.startsWith('CREATE TABLE')) throw error;
+      this.verbose(
+        1,
+        `Unable to add indexes to ${model.tableName}: ${error.message}. Continuing without them.`
+      );
+    }
   }
 
   async mount() {
@@ -855,6 +869,18 @@ export default class DBLog extends BasePlugin {
             async () => !(await findMissing()).indexes.includes(column)
           );
       } catch (error) {
+        if (this.isPermissionError(error)) {
+          // The database user can have the right to save rows, but not to change the table. Without the missing
+          // columns in the model, rows are saved like in older versions. syncTable() reports missing indexes.
+          const { columns: missingColumns } = await findMissing();
+          for (const column of missingColumns) model.removeAttribute(column);
+          if (missingColumns.length > 0)
+            this.verbose(
+              1,
+              `Unable to add EOS ID columns to ${tableName}: ${error.message}. No EOS IDs are saved in this table.`
+            );
+          continue;
+        }
         if (this.isLockError(error))
           this.verbose(
             1,
@@ -985,6 +1011,12 @@ export default class DBLog extends BasePlugin {
     // ER_LOCK_DEADLOCK on MySQL and MariaDB, deadlock_detected (40P01) on Postgres.
     const code = error.parent && error.parent.code;
     return code === 'ER_LOCK_DEADLOCK' || code === '40P01';
+  }
+
+  isPermissionError(error) {
+    // ER_TABLEACCESS_DENIED_ERROR on MySQL and MariaDB, insufficient_privilege (42501) on Postgres.
+    const code = error.parent && error.parent.code;
+    return code === 'ER_TABLEACCESS_DENIED_ERROR' || code === '42501';
   }
 
   async migrateSteamUsersIntoPlayers() {
