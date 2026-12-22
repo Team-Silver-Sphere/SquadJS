@@ -78,12 +78,10 @@ export default class LogParser extends EventEmitter {
   // manage cleanup disconnected players, session data.
   clearEventStore() {
     Logger.verbose('LogParser', 2, 'Cleaning Eventstore');
-    for (const player of Object.values(this.eventStore.players)) {
-      if (this.eventStore.disconnected[player.eosID] === true) {
-        Logger.verbose('LogParser', 2, `Removing ${player.eosID} from eventStore`);
-        delete this.eventStore.players[player.eosID];
-        delete this.eventStore.disconnected[player.eosID];
-      }
+    for (const eosID of Object.keys(this.eventStore.disconnected)) {
+      Logger.verbose('LogParser', 2, `Removing ${eosID} from eventStore`);
+      delete this.eventStore.players[eosID];
+      delete this.eventStore.disconnected[eosID];
     }
     this.eventStore.session = {};
   }

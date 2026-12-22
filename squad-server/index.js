@@ -381,7 +381,10 @@ export default class SquadServer extends EventEmitter {
 
     this.logParser.on('PLAYER_POSSESS', async (data) => {
       data.player = await this.getPlayerByEOSID(data.playerEOSID);
-      if (data.player) data.player.possessClassname = data.possessClassname;
+      if (data.player) {
+        data.player.possessClassname = data.possessClassname;
+        data.player.suffix = data.playerSuffix;
+      }
 
       delete data.playerSuffix;
 
@@ -390,6 +393,7 @@ export default class SquadServer extends EventEmitter {
 
     this.logParser.on('PLAYER_UNPOSSESS', async (data) => {
       data.player = await this.getPlayerByEOSID(data.playerEOSID);
+      if (data.player) data.player.suffix = data.playerSuffix;
 
       delete data.playerSuffix;
 
@@ -545,15 +549,20 @@ export default class SquadServer extends EventEmitter {
       }
 
       const players = [];
-      for (const player of await this.rcon.getListPlayers(this))
+      for (const player of await this.rcon.getListPlayers(this)) {
+        const oldInfo = oldPlayerInfo[player.eosID];
+        // What the log says about the player. Damage lines store the controller as `controller`, the
+        // join line as `playercontroller`. The store is empty after the log parser was restarted.
+        const logInfo = this.logParser.eventStore.players[player.eosID];
         players.push({
-          ...oldPlayerInfo[player.eosID],
+          ...oldInfo,
           ...player,
-          playercontroller: this.logParser.eventStore.players[player.eosID]
-            ? this.logParser.eventStore.players[player.eosID].controller
-            : null,
+          playercontroller:
+            logInfo?.controller ?? logInfo?.playercontroller ?? oldInfo?.playercontroller ?? null,
+          suffix: logInfo?.playerSuffix ?? oldInfo?.suffix,
           squad: await this.getSquadByID(player.teamID, player.squadID)
         });
+      }
 
       this.players = players;
 

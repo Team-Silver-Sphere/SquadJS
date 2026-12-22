@@ -12,11 +12,19 @@ export default {
       possessClassname: args[5]
     };
 
-    logParser.eventStore.session[args[3]] = args[2];
     iterateIDs(args[4]).forEach((platform, id) => {
       data['player' + capitalID(platform)] = id;
     });
     data.pawn = data.playerSteamID; // deprecated? never used in code
+
+    if (data.playerEOSID) {
+      logParser.eventStore.session[data.playerEOSID] = data.chainID; // for player-un-possess.js
+
+      // The suffix of players who were online before SquadJS started is only known from this line.
+      const { players } = logParser.eventStore;
+      if (!players[data.playerEOSID]) players[data.playerEOSID] = {};
+      players[data.playerEOSID].playerSuffix = data.playerSuffix;
+    }
 
     logParser.emit('PLAYER_POSSESS', data);
   }
