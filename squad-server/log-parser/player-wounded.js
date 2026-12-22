@@ -17,6 +17,8 @@ export default {
     };
 
     logParser.eventStore.session[args[3]] = data;
+    // A later damage line replaces the session entry, but not the wound.
+    logParser.eventStore.wounds[args[3]] = data;
     iterateIDs(args[6]).forEach((platform, id) => {
       data['attacker' + capitalID(platform)] = id;
     });

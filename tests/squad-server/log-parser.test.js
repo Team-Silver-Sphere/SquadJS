@@ -179,6 +179,7 @@ describe('NEW_GAME', () => {
     assert.equal(parser.eventStore.players[EOS_1], undefined);
     assert.equal(parser.eventStore.disconnected[EOS_1], undefined);
     assert.deepEqual(parser.eventStore.session, {});
+    assert.deepEqual(parser.eventStore.wounds, {});
   });
 
   test('keeps players who are still connected', async () => {
@@ -371,6 +372,7 @@ describe('damage, wounds and deaths', () => {
       [],
       [lines.playerDamaged],
       [lines.playerWounded, lines.playerDied],
+      [lines.playerWounded, lines.playerDied.replace(`EOS: ${EOS_1} steam: ${STEAM_1}`, 'INVALID')],
       [lines.playerWounded, lines.playerRevived]
     ]) {
       const events = await parseLines(parser, ...earlier, laterDeath);
@@ -398,6 +400,20 @@ describe('damage, wounds and deaths', () => {
     assert.equal(revived.weapon, 'BP_Soldier_RU_Rifleman');
     assert.equal(revived.woundTime.toISOString(), '2024-08-03T15:19:09.101Z');
     assert.equal(revived.time.toISOString(), '2026-10-01T12:00:00.000Z');
+  });
+
+  test('damage after the wound does not replace the wound', async () => {
+    const laterDamage = lines.playerDamaged
+      .replace(EOS_1, EOS_3)
+      .replace('BP_Soldier_RU_Rifleman', 'BP_M67Frag')
+      .replace('15.19.09:100', '15.19.12:000');
+    for (const last of [lines.playerDied, lines.playerRevived]) {
+      const events = await parseLines(parser, lines.playerWounded, laterDamage, last);
+      const { data } = events[2];
+      assert.equal(data.woundTime.toISOString(), '2024-08-03T15:19:09.101Z');
+      assert.equal(data.attackerEOSID, EOS_1);
+      assert.equal(data.weapon, 'BP_Soldier_RU_Rifleman');
+    }
   });
 
   test('PLAYER_REVIVED has no woundTime when the wound line was not read', async () => {
