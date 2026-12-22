@@ -53,6 +53,7 @@ our dependencies still asks for. Remove an entry when that dependency no longer 
 
 `mysql2` stays on 3.25 on purpose. By default, newer versions no longer ask a MySQL server for its
 public key, so logins to MySQL 8 or newer without TLS would fail after a restart of the database.
+Dependabot only proposes such a version if it fixes a vulnerability.
 
 ## Tests
 
