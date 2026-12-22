@@ -814,15 +814,16 @@ export default class DBLog extends BasePlugin {
 
     for (const modelName of ['Wound', 'Death', 'Revive']) {
       const model = this.models[modelName];
-      const tableName = model.getTableName();
-      if (!(await queryInterface.tableExists(tableName))) continue;
+      const { tableName } = model;
+      const table = await this.findTable(model);
+      if (!table) continue;
 
       const columns = Object.keys(model.tableAttributes).filter((column) =>
         column.endsWith('EosID')
       );
       const findMissing = async () => {
-        const existingColumns = await queryInterface.describeTable(tableName);
-        const indexedColumns = (await queryInterface.showIndex(tableName))
+        const existingColumns = await queryInterface.describeTable(table);
+        const indexedColumns = (await queryInterface.showIndex(table))
           .filter((index) => index.fields.length === 1)
           .map((index) => index.fields[0].attribute);
         return {
@@ -844,13 +845,13 @@ export default class DBLog extends BasePlugin {
           await this.runMigrationStep(
             tableName,
             (options) =>
-              queryInterface.addColumn(tableName, column, model.tableAttributes[column], options),
+              queryInterface.addColumn(table, column, model.tableAttributes[column], options),
             async () => !(await findMissing()).columns.includes(column)
           );
         for (const column of missing.indexes)
           await this.runMigrationStep(
             tableName,
-            (options) => queryInterface.addIndex(tableName, { ...options, fields: [column] }),
+            (options) => queryInterface.addIndex(table, { ...options, fields: [column] }),
             async () => !(await findMissing()).indexes.includes(column)
           );
       } catch (error) {
@@ -869,6 +870,36 @@ export default class DBLog extends BasePlugin {
       }
 
       this.verbose(1, `Added EOS ID columns and indexes to ${tableName}.`);
+    }
+  }
+
+  async findTable(model) {
+    // Returns the table for the methods of the query interface, or null when it does not exist. tableExists() is
+    // not used: it finds no table with the Sequelize option "schema" on MariaDB and SQLite, and on Postgres it
+    // looks only in the schema "public", while a query finds a table in every schema of the search_path.
+    const database = this.options.database;
+    const queryInterface = database.getQueryInterface();
+    const table = model.getTableName();
+
+    if (database.getDialect() === 'postgres') {
+      const [found] = await database.query(
+        'SELECT c.relname AS "tableName", n.nspname AS "schema" FROM pg_class c ' +
+          'JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass(:table)',
+        {
+          replacements: { table: queryInterface.queryGenerator.quoteTable(table) },
+          type: QueryTypes.SELECT
+        }
+      );
+      return found || null;
+    }
+
+    try {
+      await queryInterface.describeTable(table);
+      return table;
+    } catch (error) {
+      // Sequelize has no error class or code for a missing table.
+      if (error.message.startsWith('No description found')) return null;
+      throw error;
     }
   }
 
@@ -997,9 +1028,9 @@ export default class DBLog extends BasePlugin {
     const { SteamUser, SteamUserMigration, Player } = this.models;
     if (!(await SteamUser.count())) return null;
     await this.runMigrationStep(
-      SteamUserMigration.getTableName(),
+      SteamUserMigration.tableName,
       (options) => SteamUserMigration.sync(options),
-      () => this.options.database.getQueryInterface().tableExists(SteamUserMigration.getTableName())
+      async () => Boolean(await this.findTable(SteamUserMigration))
     );
     if (await SteamUserMigration.count()) return null;
 
@@ -1032,7 +1063,7 @@ export default class DBLog extends BasePlugin {
       // Another instance can copy the same users at the same time. MySQL and MariaDB also ignore other errors
       // here, so check the result.
       await this.repeatOnLockError(
-        Player.getTableName(),
+        Player.tableName,
         () => Player.bulkCreate(missing, { ignoreDuplicates: true }),
         async () => (await findMissing()).length === 0
       );

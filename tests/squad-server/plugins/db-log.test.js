@@ -426,6 +426,102 @@ describe('schema option of Sequelize', () => {
   });
 });
 
+describe('EOS ID columns of an existing database', () => {
+  const columns = {
+    Wound: ['victimEosID', 'attackerEosID'],
+    Death: ['victimEosID', 'attackerEosID'],
+    Revive: ['victimEosID', 'attackerEosID', 'reviverEosID']
+  };
+
+  // Makes the tables like the ones of versions without these columns.
+  async function removeColumns(plugin) {
+    const queryInterface = database.getQueryInterface();
+    for (const [name, names] of Object.entries(columns)) {
+      const table = plugin.models[name].getTableName();
+      for (const index of await queryInterface.showIndex(table))
+        if (index.fields.some((field) => names.includes(field.attribute)))
+          await database.query(`DROP INDEX \`${index.name}\``);
+      for (const column of names)
+        await database.query(
+          `ALTER TABLE ${queryInterface.queryGenerator.quoteTable(table)} DROP COLUMN \`${column}\``
+        );
+    }
+  }
+
+  for (const [label, options] of [
+    ['', {}],
+    [' with the schema option of Sequelize', { define: { schema: 'squad' } }]
+  ])
+    test(`are added${label}, and the rows stay`, async () => {
+      await database.close();
+      database = createDatabase(options);
+      let plugin = await startPlugin();
+      await send('PLAYER_WOUNDED');
+      await plugin.unmount();
+      await removeColumns(plugin);
+
+      plugin = await startPlugin();
+      await send('PLAYER_WOUNDED');
+      const wounds = await plugin.models.Wound.findAll({ order: ['id'] });
+      assert.deepEqual(
+        wounds.map((wound) => [wound.victim, wound.victimEosID]),
+        [
+          [STEAM_2, null],
+          [STEAM_2, EOS_2]
+        ]
+      );
+      for (const [name, names] of Object.entries(columns)) {
+        const table = plugin.models[name].getTableName();
+        const indexed = (await database.getQueryInterface().showIndex(table)).flatMap((index) =>
+          index.fields.map((field) => field.attribute)
+        );
+        for (const column of names) assert.equal(indexed.filter((i) => i === column).length, 1);
+      }
+    });
+
+  test('are added on Postgres in the schema where a query finds the table', async (t) => {
+    // The tables of a role with its own schema are not in "public", where Sequelize looks for them.
+    const plugin = await startPlugin();
+    const queryInterface = database.getQueryInterface();
+    const table = { tableName: 'DBLog_Wounds', schema: 'squadjs' };
+    const calls = [];
+    const mock = (method, result) =>
+      t.mock.method(queryInterface, method, async (name) => {
+        calls.push([method, name]);
+        return result;
+      });
+    mock('describeTable', { id: {} });
+    mock('showIndex', []);
+    mock('addColumn');
+    mock('addIndex');
+    t.mock.method(database, 'getDialect', () => 'postgres');
+    t.mock.method(database, 'transaction', (run) => run({}));
+    t.mock.method(database, 'query', async (sql, { replacements }) =>
+      replacements?.table.includes('DBLog_Wounds') ? [table] : []
+    );
+    const messages = [];
+    plugin.verbose = (level, message) => messages.push(message);
+    await plugin.addEosIDColumns();
+    assert.deepEqual(calls, [
+      ['describeTable', table],
+      ['showIndex', table],
+      ['addColumn', table],
+      ['addColumn', table],
+      ['addIndex', table],
+      ['addIndex', table]
+    ]);
+    assert.equal(messages.at(-1), 'Added EOS ID columns and indexes to DBLog_Wounds.');
+  });
+
+  test('stop the start when the table can not be read', async (t) => {
+    const plugin = await startPlugin();
+    t.mock.method(database, 'query', async () => {
+      throw new Error('server has gone away');
+    });
+    await assert.rejects(plugin.addEosIDColumns(), /server has gone away/);
+  });
+});
+
 describe('migration steps', () => {
   let plugin;
   beforeEach(async () => {
