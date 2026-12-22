@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import Sequelize from 'sequelize';
 
 import DBLog from '../../../squad-server/plugins/db-log.js';
-import { EOS_1, EOS_2, IP_1, STEAM_1, STEAM_2 } from '../../fixtures/ids.js';
+import { EOS_1, EOS_2, IP_1, STEAM_1, STEAM_2, STEAM_3 } from '../../fixtures/ids.js';
 import { silenceLogger } from '../../helpers/quiet-logger.js';
 
 silenceLogger('DBLog');
@@ -157,5 +157,104 @@ describe('players', () => {
     await Promise.all(Array.from({ length: 20 }, () => send('PLAYER_WOUNDED')));
     assert.equal(await plugin.models.Player.count(), 2);
     assert.equal(await plugin.models.Wound.count(), 20);
+  });
+});
+
+describe('migration from SteamUsers to Players', () => {
+  // The tables as they were before Players existed: wounds, deaths and revives reference SteamUsers.
+  const combatTable = (name, players) =>
+    `CREATE TABLE \`${name}\` (\`id\` INTEGER PRIMARY KEY AUTOINCREMENT, \`time\` DATETIME, ` +
+    '`woundTime` DATETIME, `victimName` VARCHAR(255), `victimTeamID` INTEGER, `victimSquadID` INTEGER, ' +
+    '`attackerName` VARCHAR(255), `attackerTeamID` INTEGER, `attackerSquadID` INTEGER, `damage` FLOAT, ' +
+    '`weapon` VARCHAR(255), `teamkill` TINYINT(1), `reviverName` VARCHAR(255), `reviverTeamID` INTEGER, ' +
+    '`reviverSquadID` INTEGER, `server` INTEGER NOT NULL REFERENCES `DBLog_Servers` (`id`), `match` INTEGER, ' +
+    players
+      .map(
+        (player) =>
+          `\`${player}\` VARCHAR(255) REFERENCES \`DBLog_SteamUsers\` (\`steamID\`) ` +
+          'ON DELETE CASCADE ON UPDATE CASCADE'
+      )
+      .join(', ') +
+    ')';
+
+  beforeEach(async () => {
+    for (const sql of [
+      'CREATE TABLE `DBLog_Servers` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `name` VARCHAR(255))',
+      'CREATE TABLE `DBLog_SteamUsers` (`steamID` VARCHAR(255) PRIMARY KEY, `lastName` VARCHAR(255))',
+      combatTable('DBLog_Wounds', ['attacker', 'victim']),
+      combatTable('DBLog_Deaths', ['attacker', 'victim']),
+      combatTable('DBLog_Revives', ['attacker', 'victim', 'reviver']),
+      "INSERT INTO `DBLog_Servers` VALUES (1, 'Test server')",
+      `INSERT INTO \`DBLog_SteamUsers\` VALUES ('${STEAM_1}', 'OldName'), ('${STEAM_3}', 'TestPlayerThree')`,
+      `INSERT INTO \`DBLog_Wounds\` (\`server\`, \`attacker\`, \`victim\`) VALUES (1, '${STEAM_1}', '${STEAM_3}')`
+    ])
+      await database.query(sql);
+  });
+
+  const steamIDs = async (plugin) =>
+    (await plugin.models.Player.findAll({ order: ['steamID'] })).map((player) => player.steamID);
+  const wounds = async (plugin) =>
+    (await plugin.models.Wound.findAll({ order: ['id'] })).map((row) => [row.attacker, row.victim]);
+
+  test('copies the users, keeps the rows and saves events of new players', async () => {
+    const plugin = await startPlugin();
+    assert.deepEqual(await steamIDs(plugin), [STEAM_1, STEAM_3]);
+    await send('PLAYER_WOUNDED');
+    await send('PLAYER_DIED');
+    await send('PLAYER_REVIVED');
+    assert.deepEqual(await wounds(plugin), [
+      [STEAM_1, STEAM_3],
+      [STEAM_1, STEAM_2]
+    ]);
+    assert.equal(await plugin.models.Death.count(), 1);
+    assert.equal(await plugin.models.Revive.count(), 1);
+    assert.equal(await plugin.models.SteamUser.count(), 2);
+    assert.equal((await database.query('PRAGMA integrity_check'))[0][0].integrity_check, 'ok');
+  });
+
+  test('keeps a player that is already in Players', async () => {
+    const plugin = new DBLog(server, { database: 'sqlite' }, { sqlite: database });
+    await plugin.prepareToMount();
+    await plugin.models.Player.create({ steamID: STEAM_1, eosID: EOS_1, lastName: 'NewName' });
+    await plugin.mount();
+    assert.deepEqual(await steamIDs(plugin), [STEAM_1, STEAM_3]);
+    const player = await plugin.models.Player.findOne({ where: { steamID: STEAM_1 } });
+    assert.equal(player.lastName, 'NewName');
+    assert.equal(player.eosID, EOS_1);
+  });
+
+  test('changes nothing at the next start', async () => {
+    await (await startPlugin()).unmount();
+    const plugin = await startPlugin();
+    assert.deepEqual(await steamIDs(plugin), [STEAM_1, STEAM_3]);
+    assert.deepEqual(await wounds(plugin), [[STEAM_1, STEAM_3]]);
+  });
+
+  test('does not report success when it fails, and continues at the next start', async (t) => {
+    let plugin = new DBLog(server, { database: 'sqlite' }, { sqlite: database });
+    await plugin.prepareToMount();
+    const verbose = t.mock.method(plugin, 'verbose', () => {});
+    t.mock.method(plugin.models.Player, 'bulkCreate', async () => {
+      throw new Error('server has gone away');
+    });
+    await plugin.mount();
+    const messages = verbose.mock.calls.map((call) => call.arguments[1]);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], /^Unable to migrate .*server has gone away/);
+    await plugin.unmount();
+
+    plugin = await startPlugin();
+    assert.deepEqual(await steamIDs(plugin), [STEAM_1, STEAM_3]);
+    assert.deepEqual(await wounds(plugin), [[STEAM_1, STEAM_3]]);
+  });
+
+  test('refuses a dialect it does not support', async (t) => {
+    const plugin = new DBLog(server, { database: 'sqlite' }, { sqlite: database });
+    await plugin.prepareToMount();
+    const verbose = t.mock.method(plugin, 'verbose', () => {});
+    t.mock.method(database, 'getDialect', () => 'mssql');
+    await plugin.migrateSteamUsersIntoPlayers();
+    assert.match(verbose.mock.calls[0].arguments[1], /not supported on mssql/);
+    assert.deepEqual(await steamIDs(plugin), []);
   });
 });

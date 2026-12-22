@@ -2,10 +2,12 @@ import Sequelize from 'sequelize';
 
 import BasePlugin from './base-plugin.js';
 
-const { DataTypes, QueryTypes, UniqueConstraintError } = Sequelize;
+const { DataTypes, Op, QueryTypes, UniqueConstraintError } = Sequelize;
 
 const MIGRATION_LOCK_TIMEOUT_SECONDS = 5;
 const MIGRATION_LOCK_ATTEMPTS = 6;
+const MIGRATION_DIALECTS = ['mysql', 'mariadb', 'postgres', 'sqlite'];
+const MIGRATION_BATCH_SIZE = 1000;
 const PLAYER_SAVE_ATTEMPTS = 5;
 
 export default class DBLog extends BasePlugin {
@@ -895,78 +897,138 @@ export default class DBLog extends BasePlugin {
   }
 
   async migrateSteamUsersIntoPlayers() {
+    // Old versions saved players in SteamUsers, and wounds, deaths and revives referenced that table. Every step
+    // can run again, so a migration that stops halfway continues at the next start. SteamUsers itself is kept.
+    const dialect = this.options.database.getDialect();
     try {
-      const steamUsersCount = await this.models.SteamUser.count();
-      const playersCount = await this.models.Player.count();
-
-      if (steamUsersCount === 0) {
-        this.verbose(1, `Skipping migration from SteamUsers to Players: there are no SteamUsers.`);
+      if (!MIGRATION_DIALECTS.includes(dialect)) {
+        if (await this.models.SteamUser.count())
+          this.verbose(
+            1,
+            `Unable to migrate SteamUsers to Players: this is not supported on ${dialect}. Nothing was changed.`
+          );
         return;
       }
 
-      if (steamUsersCount < playersCount) {
-        this.verbose(
-          1,
-          `Skipping migration from SteamUsers to Players due to a previous successful migration.`
-        );
-        return;
-      }
+      const copiedUsers = await this.copySteamUsersIntoPlayers();
+      const changedForeignKeys = await this.dropAllForeignKeys();
 
-      await this.dropAllForeignKeys();
-
-      const steamUsers = (await this.models.SteamUser.findAll()).map((u) => u.dataValues);
-      await this.models.Player.bulkCreate(steamUsers);
-
-      this.verbose(1, `Migration from SteamUsers to Players successful`);
+      this.verbose(
+        1,
+        copiedUsers || changedForeignKeys
+          ? `Migration from SteamUsers to Players successful: copied ${copiedUsers} users and changed ${changedForeignKeys} foreign keys.`
+          : 'Skipping migration from SteamUsers to Players: there is nothing to migrate.'
+      );
     } catch (error) {
-      this.verbose(1, `Error during Migration from SteamUsers to Players: ${error}`);
+      this.verbose(
+        1,
+        `Unable to migrate SteamUsers to Players: ${this.describeError(
+          error
+        )}. No data is lost, but events of ` +
+          `new players may not be saved until the migration succeeds. Restart SquadJS to try again.`
+      );
+    }
+  }
+
+  async copySteamUsersIntoPlayers() {
+    const { SteamUser, Player } = this.models;
+    let copied = 0;
+    let lastSteamID = null;
+
+    for (;;) {
+      const users = await SteamUser.findAll({
+        where: lastSteamID === null ? {} : { steamID: { [Op.gt]: lastSteamID } },
+        order: ['steamID'],
+        limit: MIGRATION_BATCH_SIZE,
+        raw: true
+      });
+      if (users.length === 0) return copied;
+      lastSteamID = users[users.length - 1].steamID;
+
+      const findMissing = async () => {
+        const players = await Player.findAll({
+          attributes: ['steamID'],
+          where: { steamID: users.map((user) => user.steamID) },
+          raw: true
+        });
+        const steamIDs = new Set(players.map((player) => player.steamID));
+        return users.filter((user) => !steamIDs.has(user.steamID));
+      };
+
+      const missing = await findMissing();
+      if (missing.length === 0) continue;
+
+      // Another instance can copy the same users at the same time. MySQL and MariaDB also ignore other errors
+      // here, so check the result.
+      await Player.bulkCreate(missing, { ignoreDuplicates: true });
+      const failed = await findMissing();
+      if (failed.length > 0) throw new Error(`${failed.length} users could not be copied`);
+      copied += missing.length;
     }
   }
 
   async dropAllForeignKeys() {
-    this.verbose(
-      1,
-      `Starting to drop constraints on DB: ${this.options.database.config.database} related to DBLog_SteamUsers deptecated table.`
-    );
-    for (const modelName in this.models) {
-      const model = this.models[modelName];
-      const tableName = model.tableName;
+    // Removes the foreign keys to SteamUsers, which block the events of players that are not in that table.
+    const queryInterface = this.options.database.getQueryInterface();
+    const steamUsersTable = this.models.SteamUser.getTableName().toLowerCase();
+    let dropped = 0;
 
-      try {
-        const result = await this.options.database.query(
-          `SELECT * FROM information_schema.key_column_usage WHERE referenced_table_name IS NOT NULL AND table_schema = '${this.options.database.config.database}' AND table_name = '${tableName}';`,
-          { type: QueryTypes.SELECT }
+    for (const modelName of ['Wound', 'Death', 'Revive']) {
+      const tableName = this.models[modelName].getTableName();
+      const findForeignKeys = async () =>
+        (await queryInterface.getForeignKeyReferencesForTable(tableName)).filter(
+          (key) => key.referencedTableName.toLowerCase() === steamUsersTable
         );
 
-        for (const r of result) {
-          if (r.REFERENCED_TABLE_NAME === 'DBLog_SteamUsers') {
-            this.verbose(
-              1,
-              `Found constraint ${r.COLUMN_NAME} on table ${tableName}, referencing ${r.REFERENCED_COLUMN_NAME} on ${r.REFERENCED_TABLE_NAME}`
-            );
+      const foreignKeys = await findForeignKeys();
+      if (foreignKeys.length === 0) continue;
 
-            await this.options.database
-              .query(`ALTER TABLE ${tableName} DROP FOREIGN KEY ${r.CONSTRAINT_NAME}`, {
-                type: QueryTypes.RAW
-              })
-              .then(() => {
-                this.verbose(1, `Dropped foreign key ${r.COLUMN_NAME} on table ${tableName}`);
-              })
-              .catch((e) => {
-                this.verbose(
-                  1,
-                  `Error dropping foreign key ${r.COLUMN_NAME} on table ${tableName}:`,
-                  e
-                );
-              });
-          }
-        }
-      } catch (error) {
-        this.verbose(1, `Error dropping foreign keys for table ${tableName}:`, error);
-      } finally {
-        model.sync();
+      if (this.options.database.getDialect() === 'sqlite') {
+        await this.moveSQLiteForeignKeys(tableName);
+        if ((await findForeignKeys()).length > 0)
+          throw new Error(`the foreign keys of ${tableName} have an unknown format`);
+      } else {
+        for (const { constraintName } of foreignKeys)
+          await this.runMigrationStep(
+            tableName,
+            (options) => queryInterface.removeConstraint(tableName, constraintName, options),
+            async () =>
+              !(await findForeignKeys()).some((key) => key.constraintName === constraintName)
+          );
       }
+      dropped += foreignKeys.length;
     }
-    await this.models.Player.sync();
+
+    return dropped;
+  }
+
+  async moveSQLiteForeignKeys(tableName) {
+    // SQLite can't drop a foreign key. Changing the table definition is the documented way to do it without
+    // copying the table (https://sqlite.org/lang_altertable.html#otheralter). The keys point to Players
+    // afterwards, like in a new database.
+    const database = this.options.database;
+    const steamUsersTable = this.models.SteamUser.getTableName();
+    const playersTable = this.models.Player.getTableName();
+
+    await database.transaction({ type: 'IMMEDIATE' }, async (transaction) => {
+      const [version] = await database.query('PRAGMA schema_version', {
+        transaction,
+        type: QueryTypes.SELECT
+      });
+      await database.query('PRAGMA writable_schema = ON', { transaction });
+      try {
+        await database.query(
+          `UPDATE sqlite_master SET sql = replace(sql, 'REFERENCES \`${steamUsersTable}\`', ` +
+            `'REFERENCES \`${playersTable}\`') WHERE type = 'table' AND name = '${tableName}'`,
+          { transaction }
+        );
+        // Makes other connections read the new definition.
+        await database.query(`PRAGMA schema_version = ${version.schema_version + 1}`, {
+          transaction
+        });
+      } finally {
+        await database.query('PRAGMA writable_schema = OFF', { transaction });
+      }
+    });
   }
 }
