@@ -11,7 +11,7 @@
     "squad-server"
   ],
   "scripts": {
-    "prepare": "husky install",
+    "prepare": "node -e \"if (!process.env.CI && fs.existsSync('.git') && fs.existsSync('node_modules/husky')) require('husky/lib/commands/install').install()\"",
     "lint": "eslint --fix . && prettier --write \"./**/*.js\"",
     "lint:check": "eslint . && prettier --check \"./**/*.js\"",
     "test": "node --test",
@@ -22,7 +22,13 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=24",
+    "npm": ">=11"
+  },
+  "allowScripts": {
+    "sqlite3": true,
+    "ssh2": false,
+    "cpu-features": false
   },
   "dependencies": {
     "squad-server": "1.0.0"
