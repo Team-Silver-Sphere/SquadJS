@@ -147,7 +147,8 @@ export default class TailLogReader {
     // Lines can be written to the old file until just before it is moved, so it is read once more.
     const isReplaced = stats.ino !== session.inode || size < session.position;
     if (session.file) await this.readNewLines(session);
-    if (session.stopped) return;
+    // An empty log shows nothing yet: a tool is just copying it, or the old file still gets lines.
+    if (session.stopped || size === 0) return;
 
     // The open file can also have less than stat reported: on sshfs a new log has the inode number
     // of the old one, and on 9p the new lines can be missing until the log is opened again.
@@ -155,6 +156,10 @@ export default class TailLogReader {
       // The old file is closed first, because on sshfs the new one would show its content.
       await this.closeFile(session);
       session.file = await fs.promises.open(this.filePath, 'r');
+      // A tool that copies the log can set the full size first, and then the lines are NUL bytes
+      // until they are written. As long as the last byte is missing, the next check tries again.
+      const { buffer } = await session.file.read(Buffer.alloc(1), 0, 1, size - 1);
+      if (buffer[0] === 0) return;
       if (!(await this.readNewLines(session, size))) {
         this.startFromZero(session);
         await this.readNewLines(session, size);

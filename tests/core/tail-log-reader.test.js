@@ -194,15 +194,30 @@ describe('TailLogReader', () => {
   test('continues with the same log when a tool copies it again', async () => {
     moveLog('one\n');
     await waitForLines(1);
-    // rsync replaces the file, cp empties it first.
+    // rsync replaces the file, cp empties it first and then writes it part by part.
     moveLog('one\ntwo\n');
     await waitForLines(2);
-    fs.writeFileSync(file, '');
-    await delay(50);
-    fs.writeFileSync(file, 'one\ntwo\nthree\n');
+    for (const part of ['', 'one\n', 'one\ntwo\nthree\n']) {
+      await delay(50);
+      fs.writeFileSync(file, part);
+    }
     await waitForLines(3);
     await delay(50);
     assert.deepEqual(received, ['one', 'two', 'three']);
+  });
+
+  // Windows tools copy a file this way.
+  test('waits for the lines when a tool sets the size of its copy first', async () => {
+    const copy = `${fs.readFileSync(file)}one\ntwo\n`;
+    fs.truncateSync(file, 0);
+    const empty = fs.statSync(file, { bigint: true });
+    mock.method(fs.promises, 'stat', async () => empty, { times: 1 });
+    fs.truncateSync(file, copy.length);
+    for (const length of [500, copy.length - 4, copy.length]) {
+      await delay(50);
+      fs.writeFileSync(file, copy.slice(0, length), { flag: 'r+' });
+    }
+    assert.deepEqual(await waitForLines(2), ['one', 'two']);
   });
 
   for (const end of ['', '\0\0\0\0'])
@@ -243,6 +258,15 @@ describe('TailLogReader', () => {
     await delay(60);
     fs.appendFileSync(file, 'last line of the old log\n');
     moveLog('new\n');
+    assert.deepEqual(await waitForLines(2), ['last line of the old log', 'new']);
+  });
+
+  testOpenLog('reads the old log on as long as the new one is empty', async () => {
+    moveLog('');
+    await delay(50);
+    fs.appendFileSync(backup, 'last line of the old log\n');
+    await waitForLines(1);
+    fs.appendFileSync(file, 'new\n');
     assert.deepEqual(await waitForLines(2), ['last line of the old log', 'new']);
   });
 
