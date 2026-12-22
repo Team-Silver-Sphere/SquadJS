@@ -190,8 +190,11 @@ describe('TailLogReader', () => {
   });
 
   test('accepts the poll interval as a string and has a default', () => {
-    const options = { logDir, filename: 'SquadGame.log' };
-    assert.equal(new TailLogReader(() => {}, { ...options, pollInterval: '50' }).pollInterval, 50);
-    assert.equal(new TailLogReader(() => {}, options).pollInterval, 100);
+    const interval = (pollInterval) =>
+      new TailLogReader(() => {}, { logDir, filename: 'SquadGame.log', pollInterval }).pollInterval;
+    assert.equal(interval('50'), 50);
+    // setTimeout() would wait only 1 ms for most of these.
+    for (const invalid of [undefined, null, '', 'fast', NaN, 0, -5, '-5', Infinity, 2 ** 31])
+      assert.equal(interval(invalid), 100, `${invalid}`);
   });
 });

@@ -21,7 +21,10 @@ export default class TailLogReader {
       throw new Error('queueLine argument must be specified and be a function.');
 
     this.filePath = path.join(options.logDir, options.filename);
-    this.pollInterval = Number(options.pollInterval) || DEFAULT_POLL_INTERVAL;
+    // setTimeout() waits only 1 ms for a value that is negative or too large.
+    const pollInterval = Number(options.pollInterval);
+    this.pollInterval =
+      pollInterval > 0 && pollInterval < 2 ** 31 ? pollInterval : DEFAULT_POLL_INTERVAL;
     this.errorRetryDelay = ERROR_RETRY_DELAY;
 
     // Plugins can listen to this emitter for raw log lines.
