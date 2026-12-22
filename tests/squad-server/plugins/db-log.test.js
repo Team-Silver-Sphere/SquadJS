@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import EventEmitter from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import Sequelize from 'sequelize';
@@ -8,19 +11,22 @@ import DBLog from '../../../squad-server/plugins/db-log.js';
 import { EOS_1, EOS_2, IP_1, STEAM_1, STEAM_2, STEAM_3 } from '../../fixtures/ids.js';
 import { silenceLogger } from '../../helpers/quiet-logger.js';
 
-silenceLogger('DBLog');
+silenceLogger('DBLog', 'CustomDBLog');
+
+const createDatabase = (options) =>
+  new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false, ...options });
 
 let database;
 let server;
 beforeEach(() => {
-  database = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false });
+  database = createDatabase();
   server = Object.assign(new EventEmitter(), { id: 1, serverName: 'Test server' });
 });
 afterEach(() => database.close());
 
 // Creates the plugin on the in-memory database, the way the factory and index.js do.
-async function startPlugin() {
-  const plugin = new DBLog(server, { database: 'sqlite' }, { sqlite: database });
+async function startPlugin(Plugin = DBLog) {
+  const plugin = new Plugin(server, { database: 'sqlite' }, { sqlite: database });
   await plugin.prepareToMount();
   await plugin.mount();
   return plugin;
@@ -43,6 +49,9 @@ const events = {
 // Calls the listeners of an event and waits for them, which emit() does not do.
 const send = (event, data = events[event]) =>
   Promise.all(server.listeners(event).map((listener) => listener(data)));
+
+const databaseError = (code) =>
+  new Sequelize.DatabaseError(Object.assign(new Error(`failed with ${code}`), { code }));
 
 describe('unmount', () => {
   test('removes every listener', async () => {
@@ -177,7 +186,22 @@ describe('migration from SteamUsers to Players', () => {
       .join(', ') +
     ')';
 
-  beforeEach(async () => {
+  // A table of a custom plugin that extends DBLog.
+  class CustomDBLog extends DBLog {
+    constructor(...args) {
+      super(...args);
+      this.createModel('PlayerTime', { seconds: { type: Sequelize.DataTypes.INTEGER } });
+      this.models.Player.hasMany(this.models.PlayerTime, {
+        sourceKey: 'steamID',
+        foreignKey: { name: 'player' }
+      });
+    }
+  }
+  const playerTimeTable =
+    'CREATE TABLE `DBLog_PlayerTimes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `seconds` INTEGER, ' +
+    '`player` VARCHAR(255) REFERENCES `DBLog_SteamUsers` (`steamID`))';
+
+  async function createOldTables() {
     for (const sql of [
       'CREATE TABLE `DBLog_Servers` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `name` VARCHAR(255))',
       'CREATE TABLE `DBLog_SteamUsers` (`steamID` VARCHAR(255) PRIMARY KEY, `lastName` VARCHAR(255))',
@@ -189,7 +213,8 @@ describe('migration from SteamUsers to Players', () => {
       `INSERT INTO \`DBLog_Wounds\` (\`server\`, \`attacker\`, \`victim\`) VALUES (1, '${STEAM_1}', '${STEAM_3}')`
     ])
       await database.query(sql);
-  });
+  }
+  beforeEach(createOldTables);
 
   const steamIDs = async (plugin) =>
     (await plugin.models.Player.findAll({ order: ['steamID'] })).map((player) => player.steamID);
@@ -230,6 +255,77 @@ describe('migration from SteamUsers to Players', () => {
     assert.deepEqual(await wounds(plugin), [[STEAM_1, STEAM_3]]);
   });
 
+  test('changes the foreign keys of the tables of custom plugins', async () => {
+    await database.query(playerTimeTable);
+    const plugin = await startPlugin(CustomDBLog);
+    await send('PLAYER_CONNECTED', { player: player2, ip: IP_1 });
+    await plugin.models.PlayerTime.create({ player: STEAM_2, seconds: 60 });
+    assert.equal(await plugin.models.PlayerTime.count(), 1);
+  });
+
+  test('does not copy a player again who was deleted after the migration', async () => {
+    let plugin = await startPlugin();
+    await plugin.models.Player.destroy({ where: { steamID: STEAM_1 } });
+    await plugin.unmount();
+    plugin = await startPlugin();
+    assert.deepEqual(await steamIDs(plugin), [STEAM_3]);
+  });
+
+  test('other connections use the new foreign keys', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'squadjs-test-'));
+    const storage = path.join(directory, 'db.sqlite');
+    await database.close();
+    database = createDatabase({ storage });
+    const other = createDatabase({ storage });
+    try {
+      await createOldTables();
+      const plugin = new DBLog(server, { database: 'sqlite' }, { sqlite: database });
+      await plugin.prepareToMount();
+      await plugin.models.Player.create({ steamID: STEAM_2 });
+      await other.query('SELECT * FROM `DBLog_Wounds`'); // reads the table definitions
+      await plugin.dropAllForeignKeys();
+      await other.query(
+        `INSERT INTO \`DBLog_Wounds\` (\`server\`, \`victim\`) VALUES (1, '${STEAM_2}')`
+      );
+    } finally {
+      await other.close();
+      await database.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+      database = createDatabase(); // for afterEach
+    }
+  });
+
+  // Replaces a method of the Player model for the first migration, and returns the messages it logged.
+  async function migrateWith(t, method, implementation) {
+    const plugin = new DBLog(server, { database: 'sqlite' }, { sqlite: database });
+    await plugin.prepareToMount();
+    const verbose = t.mock.method(plugin, 'verbose', () => {});
+    const original = plugin.models.Player[method].bind(plugin.models.Player);
+    t.mock.method(plugin.models.Player, method, (...args) => implementation(original, ...args));
+    await plugin.migrateSteamUsersIntoPlayers();
+    return { plugin, messages: verbose.mock.calls.map((call) => call.arguments[1]) };
+  }
+
+  test('reports users that the database did not copy', async (t) => {
+    // MySQL and MariaDB ignore more errors than duplicates.
+    const { messages } = await migrateWith(t, 'bulkCreate', (bulkCreate, users, options) =>
+      bulkCreate(users.slice(1), options)
+    );
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], /^Unable to migrate .*1 users could not be copied/);
+  });
+
+  test('copies the users again after a deadlock with another instance', async (t) => {
+    let attempts = 0;
+    const { plugin, messages } = await migrateWith(t, 'bulkCreate', (bulkCreate, ...args) => {
+      if (++attempts === 1) throw databaseError('ER_LOCK_DEADLOCK');
+      return bulkCreate(...args);
+    });
+    assert.equal(attempts, 2);
+    assert.deepEqual(await steamIDs(plugin), [STEAM_1, STEAM_3]);
+    assert.match(messages.at(-1), /successful: copied 2 users/);
+  });
+
   test('does not report success when it fails, and continues at the next start', async (t) => {
     let plugin = new DBLog(server, { database: 'sqlite' }, { sqlite: database });
     await plugin.prepareToMount();
@@ -256,6 +352,37 @@ describe('migration from SteamUsers to Players', () => {
     await plugin.migrateSteamUsersIntoPlayers();
     assert.match(verbose.mock.calls[0].arguments[1], /not supported on mssql/);
     assert.deepEqual(await steamIDs(plugin), []);
+  });
+});
+
+describe('schema option of Sequelize', () => {
+  beforeEach(async () => {
+    await database.close();
+    database = createDatabase({ define: { schema: 'squad' } });
+  });
+
+  test('a new database has nothing to migrate and saves events', async (t) => {
+    const verbose = t.mock.method(DBLog.prototype, 'verbose', () => {});
+    const plugin = await startPlugin();
+    await send('PLAYER_WOUNDED');
+    assert.equal(await plugin.models.Wound.count(), 1);
+    assert.equal(verbose.mock.callCount(), 0);
+  });
+
+  test('the migration runs on Postgres', async (t) => {
+    const plugin = await startPlugin();
+    const verbose = t.mock.method(plugin, 'verbose', () => {});
+    t.mock.method(database, 'getDialect', () => 'postgres');
+    await plugin.migrateSteamUsersIntoPlayers();
+    assert.match(verbose.mock.calls[0].arguments[1], /^Skipping migration .*nothing to migrate/);
+  });
+
+  test('refuses the migration on a dialect without real schemas', async (t) => {
+    const plugin = await startPlugin();
+    await plugin.models.SteamUser.create({ steamID: STEAM_1 });
+    const verbose = t.mock.method(plugin, 'verbose', () => {});
+    await plugin.migrateSteamUsersIntoPlayers();
+    assert.match(verbose.mock.calls[0].arguments[1], /not supported on sqlite with a schema/);
   });
 });
 

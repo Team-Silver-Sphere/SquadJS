@@ -152,6 +152,20 @@ export default class DBLog extends BasePlugin {
       }
     );
 
+    // A row means that all SteamUsers are in Players. The table exists only in databases with SteamUsers.
+    this.createModel('SteamUserMigration', {
+      id: {
+        type: DataTypes.INTEGER,
+        primaryKey: true,
+        autoIncrement: true
+      },
+      time: {
+        type: DataTypes.DATE,
+        notNull: true,
+        defaultValue: DataTypes.NOW
+      }
+    });
+
     this.createModel(
       'Player',
       {
@@ -837,7 +851,7 @@ export default class DBLog extends BasePlugin {
             async () => !(await findMissing()).indexes.includes(column)
           );
       } catch (error) {
-        if (this.isLockTimeout(error))
+        if (this.isLockError(error))
           this.verbose(
             1,
             `Unable to add EOS ID columns and indexes to ${tableName}: another query held a lock on the table in ` +
@@ -856,9 +870,13 @@ export default class DBLog extends BasePlugin {
   }
 
   async runMigrationStep(tableName, step, isDone) {
+    await this.repeatOnLockError(tableName, () => this.runWithLockTimeout(step), isDone);
+  }
+
+  async repeatOnLockError(tableName, step, isDone) {
     for (let attempt = 1; ; attempt++) {
       try {
-        await this.runWithLockTimeout(step);
+        await step();
         return;
       } catch (error) {
         // Several SquadJS instances can share one database and start at the same time, so a step that fails
@@ -867,10 +885,10 @@ export default class DBLog extends BasePlugin {
           this.verbose(1, `${tableName} was changed by another instance: ${error.message}`);
           return;
         }
-        if (!this.isLockTimeout(error) || attempt === MIGRATION_LOCK_ATTEMPTS) throw error;
+        if (!this.isLockError(error) || attempt === MIGRATION_LOCK_ATTEMPTS) throw error;
         this.verbose(
           1,
-          `Another query holds a lock on ${tableName} (attempt ${attempt} of ${MIGRATION_LOCK_ATTEMPTS}). Trying again.`
+          `Another query holds a lock on ${tableName} (attempt ${attempt} of ${MIGRATION_LOCK_ATTEMPTS}): ${error.message}`
         );
       }
     }
@@ -916,10 +934,16 @@ export default class DBLog extends BasePlugin {
     return step({});
   }
 
-  isLockTimeout(error) {
+  isLockError(error) {
     // ER_LOCK_WAIT_TIMEOUT on MySQL and MariaDB, lock_not_available (55P03) on Postgres.
     const code = error.parent && error.parent.code;
-    return code === 'ER_LOCK_WAIT_TIMEOUT' || code === '55P03';
+    return code === 'ER_LOCK_WAIT_TIMEOUT' || code === '55P03' || this.isDeadlock(error);
+  }
+
+  isDeadlock(error) {
+    // ER_LOCK_DEADLOCK on MySQL and MariaDB, deadlock_detected (40P01) on Postgres.
+    const code = error.parent && error.parent.code;
+    return code === 'ER_LOCK_DEADLOCK' || code === '40P01';
   }
 
   async migrateSteamUsersIntoPlayers() {
@@ -927,22 +951,30 @@ export default class DBLog extends BasePlugin {
     // can run again, so a migration that stops halfway continues at the next start. SteamUsers itself is kept.
     const dialect = this.options.database.getDialect();
     try {
-      if (!MIGRATION_DIALECTS.includes(dialect)) {
+      // With the Sequelize option "schema", getTableName() returns an object. Sequelize finds the foreign keys of
+      // such a table only on Postgres.
+      const hasSchema = typeof this.models.SteamUser.getTableName() !== 'string';
+      if (!MIGRATION_DIALECTS.includes(dialect) || (hasSchema && dialect !== 'postgres')) {
         if (await this.models.SteamUser.count())
           this.verbose(
             1,
-            `Unable to migrate SteamUsers to Players: this is not supported on ${dialect}. Nothing was changed.`
+            `Unable to migrate SteamUsers to Players: this is not supported on ${dialect}${
+              hasSchema ? ' with a schema' : ''
+            }. Nothing was changed.`
           );
         return;
       }
 
       const copiedUsers = await this.copySteamUsersIntoPlayers();
       const changedForeignKeys = await this.dropAllForeignKeys();
+      if (copiedUsers !== null) await this.models.SteamUserMigration.create();
 
       this.verbose(
         1,
         copiedUsers || changedForeignKeys
-          ? `Migration from SteamUsers to Players successful: copied ${copiedUsers} users and changed ${changedForeignKeys} foreign keys.`
+          ? `Migration from SteamUsers to Players successful: copied ${
+              copiedUsers || 0
+            } users and changed ${changedForeignKeys} foreign keys.`
           : 'Skipping migration from SteamUsers to Players: there is nothing to migrate.'
       );
     } catch (error) {
@@ -957,7 +989,17 @@ export default class DBLog extends BasePlugin {
   }
 
   async copySteamUsersIntoPlayers() {
-    const { SteamUser, Player } = this.models;
+    // Returns the number of copied users, or null when there is nothing left to copy. After a complete migration a
+    // user who is not in Players was deleted there on purpose, so they are not copied again.
+    const { SteamUser, SteamUserMigration, Player } = this.models;
+    if (!(await SteamUser.count())) return null;
+    await this.runMigrationStep(
+      SteamUserMigration.getTableName(),
+      (options) => SteamUserMigration.sync(options),
+      () => this.options.database.getQueryInterface().tableExists(SteamUserMigration.getTableName())
+    );
+    if (await SteamUserMigration.count()) return null;
+
     let copied = 0;
     let lastSteamID = null;
 
@@ -986,7 +1028,11 @@ export default class DBLog extends BasePlugin {
 
       // Another instance can copy the same users at the same time. MySQL and MariaDB also ignore other errors
       // here, so check the result.
-      await Player.bulkCreate(missing, { ignoreDuplicates: true });
+      await this.repeatOnLockError(
+        Player.getTableName(),
+        () => Player.bulkCreate(missing, { ignoreDuplicates: true }),
+        async () => (await findMissing()).length === 0
+      );
       const failed = await findMissing();
       if (failed.length > 0) throw new Error(`${failed.length} users could not be copied`);
       copied += missing.length;
@@ -994,13 +1040,14 @@ export default class DBLog extends BasePlugin {
   }
 
   async dropAllForeignKeys() {
-    // Removes the foreign keys to SteamUsers, which block the events of players that are not in that table.
+    // Removes the foreign keys to SteamUsers, which block the events of players that are not in that table. Custom
+    // plugins that extend this one can have more tables with such a key.
     const queryInterface = this.options.database.getQueryInterface();
-    const steamUsersTable = this.models.SteamUser.getTableName().toLowerCase();
+    const steamUsersTable = this.models.SteamUser.tableName.toLowerCase();
     let dropped = 0;
 
-    for (const modelName of ['Wound', 'Death', 'Revive']) {
-      const tableName = this.models[modelName].getTableName();
+    for (const model of Object.values(this.models)) {
+      const tableName = model.getTableName();
       const findForeignKeys = async () =>
         (await queryInterface.getForeignKeyReferencesForTable(tableName)).filter(
           (key) => key.referencedTableName.toLowerCase() === steamUsersTable
