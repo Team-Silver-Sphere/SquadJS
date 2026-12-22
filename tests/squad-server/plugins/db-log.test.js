@@ -91,6 +91,53 @@ describe('errors', () => {
     assert.equal((await plugin.models.TickRate.findOne()).match, null);
   });
 
+  describe('when the end of a match is not saved', () => {
+    const hour = (hours) => new Date(Date.UTC(2026, 9, 1, hours));
+    const startMatch = (hours, winner) =>
+      send('NEW_GAME', { ...newGame, time: hour(hours), winner });
+    const matches = async (plugin) =>
+      (await plugin.models.Match.findAll({ order: ['id'] })).map((match) => [
+        match.startTime,
+        match.endTime,
+        match.winner
+      ]);
+
+    test('the match gets its own end time and winner at a later NEW_GAME', async (t) => {
+      const plugin = await startPlugin();
+      await startMatch(12);
+      const query = t.mock.method(database, 'query', async () => {
+        throw new Error('server has gone away');
+      });
+      await startMatch(13, 'USA');
+      await startMatch(14, 'RUS');
+      query.mock.restore();
+      await startMatch(15, 'GB');
+      await startMatch(16, 'CAF');
+      assert.deepEqual(await matches(plugin), [
+        [hour(12), hour(13), 'USA'],
+        [hour(15), hour(16), 'CAF'],
+        [hour(16), null, null]
+      ]);
+    });
+
+    test('later matches are saved, also when the database refuses the winner', async (t) => {
+      const plugin = await startPlugin();
+      await startMatch(12);
+      const { Match } = plugin.models;
+      const update = Match.update.bind(Match);
+      t.mock.method(Match, 'update', async (values, options) => {
+        if (values.winner === 'refused') throw databaseError('ER_TRUNCATED_WRONG_VALUE_FOR_FIELD');
+        return update(values, options);
+      });
+      await startMatch(13, 'refused');
+      await startMatch(14, 'RUS');
+      assert.deepEqual(await matches(plugin), [
+        [hour(12), hour(14), 'RUS'],
+        [hour(14), null, null]
+      ]);
+    });
+  });
+
   test('PLAYER_CONNECTED without a player saves nothing', async (t) => {
     const plugin = await startPlugin();
     const verbose = t.mock.method(plugin, 'verbose', () => {});

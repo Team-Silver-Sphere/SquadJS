@@ -724,13 +724,21 @@ export default class DBLog extends BasePlugin {
   }
 
   async onNewGame(info) {
+    const { Match } = this.models;
+    const where = { server: this.options.overrideServerID || this.server.id, endTime: null };
+    const matchEnd = { endTime: info.time, winner: info.winner };
+    // The end that the database did not save at an earlier NEW_GAME. That match is still open, and would get the end
+    // time and winner of a later one.
+    const { missedMatchEnd } = this;
+    this.missedMatchEnd = missedMatchEnd || matchEnd;
     try {
-      await this.models.Match.update(
-        { endTime: info.time, winner: info.winner },
-        { where: { server: this.options.overrideServerID || this.server.id, endTime: null } }
-      );
+      // An error here comes up again in the next query, unless the database refuses these values. They must not keep
+      // later matches from being saved.
+      if (missedMatchEnd) await Match.update(missedMatchEnd, { where }).catch(() => {});
+      await Match.update(matchEnd, { where });
+      this.missedMatchEnd = null;
 
-      this.match = await this.models.Match.create({
+      this.match = await Match.create({
         server: this.options.overrideServerID || this.server.id,
         dlc: info.dlc,
         mapClassname: info.mapClassname,
