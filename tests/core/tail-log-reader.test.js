@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import Logger from 'core/logger';
 import TailLogReader from '../../core/log-parser/log-readers/tail.js';
 import { silenceLogger } from '../helpers/quiet-logger.js';
 
@@ -453,6 +454,38 @@ describe('TailLogReader', () => {
     assert.equal(open.mock.callCount() + read.mock.callCount(), 0);
   });
 
+  test('leaves no file open when the log cannot be read at the start', async () => {
+    const { open } = fs.promises;
+    for (const method of ['stat', 'read']) {
+      const openBroken = async (...args) => {
+        const handle = await open(...args);
+        mock.method(handle, method, fail(method));
+        return handle;
+      };
+      mock.method(fs.promises, 'open', openBroken, { times: 1 });
+      await assert.rejects(reader.watch(), { syscall: method });
+    }
+    await waitFor(() => !openedFiles.some(isOpen));
+    assert.ok(!openedFiles.some(isOpen));
+  });
+
+  test('logs an error once, and tries again less often until it is gone', async () => {
+    const log = mock.method(Logger, 'verbose', () => {});
+    for (const count of [1, 2]) {
+      const stat = mock.method(fs.promises, 'stat', fail('stat'));
+      await delay(200);
+      assert.ok(stat.mock.callCount() > 1 && stat.mock.callCount() < 8, 'every 40 ms, not 10 ms');
+      assert.equal(log.mock.callCount(), count);
+      stat.mock.restore();
+      await delay(100);
+    }
+    // While the game replaces the log it can be missing. That is not an error.
+    const stat = mock.method(fs.promises, 'stat', fail('stat', 'ENOENT'));
+    await delay(200);
+    assert.ok(stat.mock.callCount() > 8);
+    assert.equal(log.mock.callCount(), 2);
+  });
+
   // Windows cannot overwrite the backup while the reader still has it open.
   test('stops cleanly at any moment', { skip: process.platform === 'win32' }, async () => {
     const { stat, open } = fs.promises;
@@ -482,6 +515,56 @@ describe('TailLogReader', () => {
     fs.appendFileSync(file, 'after unwatch\n');
     await delay(100);
     assert.deepEqual(received, []);
+  });
+
+  test('does nothing more after unwatch() during a read', async () => {
+    const [handle] = openedFiles;
+    const { read } = handle;
+    const slowRead = mock.method(handle, 'read', async (...args) => {
+      const result = await read.apply(handle, args);
+      await delay(30);
+      return result;
+    });
+    fs.appendFileSync(file, longLog.repeat(100)); // too long for one read
+    // The first read is for the first bytes of the log.
+    await waitFor(() => slowRead.mock.callCount() === 2);
+    await reader.unwatch();
+    await waitFor(() => !isOpen(handle));
+    await delay(20); // enough time to open the log again by mistake
+    assert.deepEqual(received, []);
+    assert.equal(slowRead.mock.callCount(), 2);
+    assert.equal(openedFiles.length, 1);
+  });
+
+  test('closes the log soon after unwatch(), also with a long poll interval', async () => {
+    reader.pollInterval = 60000;
+    const { stat } = fs.promises;
+    mock.method(fs.promises, 'stat', async (...args) => {
+      await delay(30);
+      return stat(...args);
+    });
+    // During a check, and while the reader waits for the next one.
+    for (const wait of [10, 60]) {
+      await reader.watch();
+      await delay(wait);
+      await reader.unwatch();
+      await waitFor(() => !openedFiles.some(isOpen));
+      assert.ok(!openedFiles.some(isOpen));
+    }
+  });
+
+  test('survives a file that cannot be closed properly', async () => {
+    const [handle] = openedFiles;
+    const { close } = handle;
+    mock.method(handle, 'close', async () => {
+      await close.call(handle);
+      await fail('close')();
+    });
+    const log = mock.method(Logger, 'verbose', () => {});
+    await reader.unwatch();
+    await waitFor(() => !isOpen(handle));
+    await delay(20); // an unhandled rejection fails the test
+    assert.equal(log.mock.callCount(), 0);
   });
 
   // Every call of open() takes the next one of these times.
