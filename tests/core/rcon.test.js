@@ -3,6 +3,7 @@ import { after, afterEach, before, describe, test } from 'node:test';
 
 import Rcon from 'core/rcon';
 
+import { captureLogger } from '../helpers/capture-logger.js';
 import { silenceLogger } from '../helpers/quiet-logger.js';
 import {
   attachFakeSocket,
@@ -145,6 +146,24 @@ describe('login', () => {
     socket.writable = true;
     await assert.rejects(rcon.execute('ListPlayers'), /not Logged in/);
   });
+});
+
+test('the password is not logged at any verboseness', WAITS, async (t) => {
+  const logged = captureLogger(t, 4);
+  const { rcon } = setup();
+  const connected = rcon.connect();
+  await tick();
+  assert.deepEqual(
+    rcon.callbackIds.map((pending) => pending.cmd),
+    ['login']
+  );
+  await connected;
+  await rcon.execute('ShowCurrentMap');
+
+  assert.ok(logged.some((message) => message.includes('ShowCurrentMap')));
+  const hex = rcon.bufToHexString(Buffer.from('secret'));
+  for (const message of logged)
+    assert.ok(!message.includes('secret') && !message.includes(hex), message);
 });
 
 describe('commands', () => {
@@ -483,6 +502,81 @@ describe('closing and reconnecting', () => {
 
     assert.equal(socket.destroyed, true);
     assert.equal(socket.connectAttempts, 1);
+  });
+
+  // Before the login is answered, disconnect() must win: the login may not finish afterwards.
+  for (const [when, ready] of [
+    ['while the socket is connecting', (socket) => socket.connecting],
+    ['while the login is not answered', (socket) => socket.loginSent]
+  ]) {
+    test(`disconnect() during a reconnect, ${when}, is final`, WAITS, async () => {
+      const { rcon, socket } = setup();
+      await rcon.connect();
+
+      const onClientPacket = socket.onClientPacket;
+      socket.onClientPacket = (packet) => {
+        socket.loginSent = true;
+        onClientPacket(packet);
+      };
+      socket.destroy();
+      while (!ready(socket)) await tick();
+
+      await rcon.disconnect();
+      await sleep(80);
+
+      assert.equal(socket.connectAttempts, 2);
+      assert.equal(socket.destroyed, true);
+      assert.equal(rcon.autoReconnect, false);
+      assert.equal(rcon.loggedin, false);
+    });
+  }
+
+  test('disconnect() right after the login is final', WAITS, async () => {
+    const { rcon, socket } = setup();
+    const connected = rcon.connect();
+    let disconnected;
+    // Runs in the same tick as the answer to the login.
+    socket.on('data', () => {
+      if (rcon.loggedin && !disconnected) disconnected = rcon.disconnect();
+    });
+    await connected;
+    await disconnected;
+    await sleep(80);
+    assert.equal(socket.connectAttempts, 1);
+    assert.equal(socket.destroyed, true);
+  });
+
+  test(
+    'disconnect() while connecting rejects connect(), which can be used again',
+    WAITS,
+    async () => {
+      const { rcon, socket } = setup({ responses: { After: 'back' } });
+      const connecting = rcon.connect();
+      await Promise.all([
+        assert.rejects(connecting, /Disconnected before the connection was open/),
+        rcon.disconnect()
+      ]);
+
+      const logins = [];
+      const onClientPacket = socket.onClientPacket;
+      socket.onClientPacket = (packet) => {
+        if (packet.type === SERVERDATA_AUTH) logins.push(packet);
+        onClientPacket(packet);
+      };
+      await rcon.connect();
+      assert.equal(logins.length, 1);
+      assert.equal(await rcon.execute('After'), 'back');
+    }
+  );
+
+  test('disconnect() closes the connection when the server does not', WAITS, async () => {
+    const { rcon, socket } = setup();
+    await rcon.connect();
+    socket.ignoreEnd = true;
+    rcon.disconnectTimeout = 30;
+
+    await rcon.disconnect();
+    assert.equal(socket.destroyed, true);
   });
 
   test(
