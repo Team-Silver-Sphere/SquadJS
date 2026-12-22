@@ -9,7 +9,7 @@
     "discord.js": "^14.14.1",
     "graphql": "^15.4.0",
     "graphql-request": "^3.4.0",
-    "mariadb": "^3.5.5",
+    "mariadb": "^3.5.6",
     "mysql2": "~3.25.0",
     "pg": "^8.5.1",
     "pg-hstore": "^2.3.3",

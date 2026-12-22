@@ -2402,10 +2402,10 @@ magic-bytes.js@^1.13.0:
   resolved "https://registry.yarnpkg.com/magic-bytes.js/-/magic-bytes.js-1.13.1.tgz#a96bba8c95380064e49b8ac8d53505ad523f2363"
   integrity sha512-x5sn4UX2k5gCWlcfmoFwG4TPie8+dctESyqOBdhB5p6MsgWXdBKGmt9nXPObj/JI50TTL928lc5Yt1WntMn1bw==
 
-mariadb@^3.5.5:
-  version "3.5.5"
-  resolved "https://registry.yarnpkg.com/mariadb/-/mariadb-3.5.5.tgz#8eb1c9971419c2b8a53090bc26d560c509e6b551"
-  integrity sha512-xvR622+h/ANbFvbi5SCkGnJWAFG2pGCUdSyISXXU3ObJ+P2X8KqdF8goCXquCD/lKnmqDeWfgTt1YY7dDI5i2Q==
+mariadb@^3.5.6:
+  version "3.5.6"
+  resolved "https://registry.yarnpkg.com/mariadb/-/mariadb-3.5.6.tgz#7ef4fe6ddfe813b7956fe63c0440a52563ee318e"
+  integrity sha512-6jRhemv/p+BmNrkxQ6cAuu0rQS50ZXI31SsZi0iWx1AtMrmjFvErcejkhIk5Gn84ss8aHGmk6bfwZswdT6pdHg==
   dependencies:
     "@types/geojson" "^7946.0.16"
     "@types/node" ">=20"
