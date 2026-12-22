@@ -91,6 +91,10 @@ The following section of the configuration contains information about your Squad
       {
         "type": "ftp",
         "source": "ftp://<user>:<password>@<host>:<port>/<url-path>",
+      },
+      {
+        "type": "sftp",
+        "source": "sftp://<user>:<password>@<host>:<port>/<url-path>",
       }
     ]
   },
@@ -105,7 +109,7 @@ The following section of the configuration contains information about your Squad
 * `logReaderPollInterval` - How often, in milliseconds, the `tail` `logReaderMode` checks the log file for new lines. The default is `100`. A lower value delivers log events sooner but uses more CPU.
 * `ftp` - FTP configuration for reading logs remotely. Only required for `ftp` `logReaderMode`.
 * `sftp` - SFTP configuration for reading logs remotely. Only required for `sftp` `logReaderMode`.
-* `adminLists` - Sources for identifying an admins on the server, either remote or local.
+* `adminLists` - Sources for identifying an admins on the server: a local file, a remote URL, or a file on an FTP or SFTP server. In an `sftp://` address, percent-encode special characters in the user name, password and path, for example `%40` for `@`, `%2F` for `/`, `%23` for `#` and `%25` for `%`.
 
   ---
 </details>
