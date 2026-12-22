@@ -41,7 +41,7 @@ export default class TeamRandomizer extends BasePlugin {
   async onChatCommand(info) {
     if (info.chat !== 'ChatAdmin') return;
     if (this.randomizing) {
-      await this.server.rcon.warn(info.player.eosID, 'Randomization already in progress.');
+      await this.warnAdmin(info, 'Randomization already in progress.');
       return;
     }
     this.randomizing = true;
@@ -77,12 +77,21 @@ export default class TeamRandomizer extends BasePlugin {
         team = team === 1 ? 2 : 1;
       }
 
-      await this.server.rcon.warn(
-        info.player.eosID,
-        `Randomization complete. ${switched} player(s) switched.`
-      );
+      await this.warnAdmin(info, `Randomization complete. ${switched} player(s) switched.`);
+    } catch (error) {
+      // A rejection from an event listener ends the Node process.
+      this.verbose(1, `Failed to randomize teams: ${error.message}`);
     } finally {
       this.randomizing = false;
+    }
+  }
+
+  async warnAdmin(info, message) {
+    // info.player is null when the player list does not contain the admin; info.eosID is always set.
+    try {
+      await this.server.rcon.warn(info.eosID, message);
+    } catch (error) {
+      this.verbose(1, `Failed to warn ${info.name}: ${error.message}`);
     }
   }
 }
