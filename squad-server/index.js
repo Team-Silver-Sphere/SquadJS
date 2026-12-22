@@ -94,11 +94,10 @@ export default class SquadServer extends EventEmitter {
     try {
       await Layers.pull();
     } catch {
-      const seconds = this.updateLayerInformationInterval / 1000;
       Logger.verbose(
         'SquadServer',
         1,
-        `Starting without layer information. Pulling the layers is tried again every ${seconds} seconds.`
+        'Starting without layer information. SquadJS keeps trying to pull the layers.'
       );
     }
 

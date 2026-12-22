@@ -16,6 +16,7 @@ import {
   MID_PACKET_ID,
   END_PACKET_ID,
   SERVERDATA_AUTH,
+  SERVERDATA_AUTH_RESPONSE,
   SERVERDATA_CHAT_VALUE,
   SERVERDATA_EXECCOMMAND,
   SERVERDATA_RESPONSE_VALUE
@@ -257,6 +258,13 @@ describe('commands', () => {
     const { rcon } = setup({ responses: { ListPlayers: text } });
     await rcon.connect();
     assert.equal(await rcon.execute('ListPlayers'), text);
+  });
+
+  test('a response that no command is waiting for is ignored', WAITS, async () => {
+    const { rcon, socket } = setup({ responses: { ListPlayers: 'players' } });
+    await rcon.connect();
+    socket.send(encode({ id: END_PACKET_ID, count: 9, type: SERVERDATA_AUTH_RESPONSE }));
+    assert.equal(await rcon.execute('ListPlayers'), 'players');
   });
 
   test('a dozen pending commands do not exceed the listener limit (#456)', WAITS, async () => {

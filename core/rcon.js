@@ -101,15 +101,17 @@ export default class Rcon extends EventEmitter {
             this.incomingResponse.push(decodedPacket);
 
             break;
-          case END_PACKET_ID:
+          case END_PACKET_ID: {
             this.callbackIds = this.callbackIds.filter((p) => p.id !== decodedPacket.count);
 
-            this.responseCallbackQueue.shift()(
-              this.incomingResponse.map((packet) => packet.body).join('')
-            );
+            const callback = this.responseCallbackQueue.shift();
+            const response = this.incomingResponse.map((packet) => packet.body).join('');
             this.incomingResponse = [];
+            if (callback) callback(response);
+            else Logger.verbose('RCON', 1, 'Ignored a response that no command is waiting for.');
 
             break;
+          }
           default:
             Logger.verbose(
               'RCON',

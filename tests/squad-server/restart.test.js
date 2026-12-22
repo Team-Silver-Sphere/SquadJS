@@ -35,8 +35,16 @@ describe('restartRCON', () => {
     await server.connectRCON();
     const [first] = server.sockets;
 
+    // Resolves inside the reconnect attempt, so the restart always starts before its login.
+    const reconnecting = new Promise((resolve) => {
+      const connect = first.connect;
+      first.connect = function () {
+        resolve();
+        return connect.call(this);
+      };
+    });
     first.destroy();
-    await waitFor(() => first.connectAttempts === 2);
+    await reconnecting;
     await server.restartRCON();
     await sleep(60);
 

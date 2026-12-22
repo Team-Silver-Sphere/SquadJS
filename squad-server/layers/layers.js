@@ -76,7 +76,7 @@ class Layers {
     if (!this.pulled) {
       const pull = this.pull().catch(() => {}); // already logged
       // After a failed pull, lookups do not wait for the next one: NEW_GAME needs a lookup, and the events
-      // after it must not overtake it. SquadServer.updateLayerInformation() does a lookup every 30 seconds.
+      // after it must not overtake it. SquadServer.updateLayerInformation() does a lookup at least every 30 seconds.
       if (!this.pullFailed) await pull;
     }
 
