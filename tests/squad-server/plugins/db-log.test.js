@@ -373,6 +373,38 @@ describe('migration from SteamUsers to Players', () => {
     assert.match(messages[0], /^Unable to migrate .*1 users could not be copied/);
   });
 
+  test('copies the users of every batch', async (t) => {
+    // Together with the 2 users of the old tables, these fill two batches of 1000 and a part of a third.
+    await database.query(
+      'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500) ' +
+        "INSERT INTO `DBLog_SteamUsers` SELECT 'user' || i, 'Name' || i FROM n"
+    );
+    let batches = 0;
+    const { plugin, messages } = await migrateWith(t, 'bulkCreate', (bulkCreate, ...args) => {
+      batches++;
+      return bulkCreate(...args);
+    });
+    assert.equal(batches, 3);
+    assert.match(messages.at(-1), /successful: copied 2502 users/);
+    const [missing] = await database.query(
+      'SELECT u.steamID FROM `DBLog_SteamUsers` u LEFT JOIN `DBLog_Players` p ' +
+        'ON p.steamID = u.steamID AND p.lastName = u.lastName WHERE p.id IS NULL'
+    );
+    assert.deepEqual(missing, []);
+    assert.equal(await plugin.models.Player.count(), 2502);
+  });
+
+  test('keeps a player who is saved while the users are copied', async (t) => {
+    const { plugin, messages } = await migrateWith(t, 'bulkCreate', async (bulkCreate, ...args) => {
+      await database.models.DBLog_Player.create({ steamID: STEAM_1, lastName: 'NewName' });
+      return bulkCreate(...args);
+    });
+    assert.match(messages.at(-1), /^Migration .* successful/);
+    assert.deepEqual(await steamIDs(plugin), [STEAM_1, STEAM_3]);
+    const player = await plugin.models.Player.findOne({ where: { steamID: STEAM_1 } });
+    assert.equal(player.lastName, 'NewName');
+  });
+
   test('copies the users again after a deadlock with another instance', async (t) => {
     let attempts = 0;
     const { plugin, messages } = await migrateWith(t, 'bulkCreate', (bulkCreate, ...args) => {
