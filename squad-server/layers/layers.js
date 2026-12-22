@@ -1,8 +1,10 @@
-import axios from 'axios';
-
 import Logger from 'core/logger';
 
+import getWithTimeout from '../utils/get-with-timeout.js';
+
 import Layer from './layer.js';
+
+const PULL_TIMEOUT = 30 * 1000;
 
 class Layers {
   constructor() {
@@ -10,8 +12,11 @@ class Layers {
     this.units = {};
 
     this.pulled = false;
+    this.pulling = null;
+    this.pullFailed = false;
   }
 
+  // Rejects when the layers cannot be pulled. The layers of an earlier pull are kept then.
   async pull(force = false) {
     if (this.pulled && !force) {
       Logger.verbose('Layers', 2, 'Already pulled layers.');
@@ -19,24 +24,42 @@ class Layers {
     }
     if (force) Logger.verbose('Layers', 1, 'Forcing update to layer information...');
 
-    this.layers = [];
+    if (!this.pulling)
+      this.pulling = this.runPull()
+        .catch((err) => {
+          this.pullFailed = true;
+          Logger.verbose('Layers', 1, `Failed to pull layers: ${err.message}`);
+          throw err;
+        })
+        .finally(() => {
+          this.pulling = null;
+        });
+    return this.pulling;
+  }
 
+  async runPull() {
     Logger.verbose('Layers', 1, 'Pulling layers...');
-    const response = await axios.get(
-      'https://raw.githubusercontent.com/fantinodavide/SquadLayerList/main/layers.json'
+    const { data } = await getWithTimeout(
+      'https://raw.githubusercontent.com/fantinodavide/SquadLayerList/main/layers.json',
+      PULL_TIMEOUT
     );
+    if (!Array.isArray(data?.Maps)) throw new Error('The response is not a layer list.');
 
-    this.units = response.data.Units || {};
+    const units = data.Units || {};
+    const layers = [];
 
     let skipped = 0;
-    for (const layer of response.data.Maps) {
+    for (const layer of data.Maps) {
       try {
-        this.layers.push(new Layer(layer, this.units));
+        layers.push(new Layer(layer, units));
       } catch (err) {
         skipped++;
         Logger.verbose('Layers', 1, `Skipped layer ${layer?.rawName}: ${err.message}`);
       }
     }
+
+    this.units = units;
+    this.layers = layers;
 
     Logger.verbose(
       'Layers',
@@ -50,7 +73,12 @@ class Layers {
   }
 
   async getLayerByCondition(condition) {
-    await this.pull();
+    if (!this.pulled) {
+      const pull = this.pull().catch(() => {}); // already logged
+      // After a failed pull, lookups do not wait for the next one: NEW_GAME needs a lookup, and the events
+      // after it must not overtake it. SquadServer.updateLayerInformation() does a lookup every 30 seconds.
+      if (!this.pullFailed) await pull;
+    }
 
     const matches = this.layers.filter(condition);
     if (matches.length === 1) return matches[0];

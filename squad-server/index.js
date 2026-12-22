@@ -87,7 +87,16 @@ export default class SquadServer extends EventEmitter {
       `Beginning to watch ${this.options.host}:${this.options.queryPort}...`
     );
 
-    await Layers.pull();
+    try {
+      await Layers.pull();
+    } catch {
+      const seconds = this.updateLayerInformationInterval / 1000;
+      Logger.verbose(
+        'SquadServer',
+        1,
+        `Starting without layer information. Pulling the layers is tried again every ${seconds} seconds.`
+      );
+    }
 
     this.admins = await fetchAdminLists(this.options.adminLists);
 
@@ -678,7 +687,8 @@ export default class SquadServer extends EventEmitter {
       const currentLayer = await Layers.getLayerById(currentMap.layer);
       const nextLayer = nextMapToBeVoted ? null : await Layers.getLayerById(nextMap.layer);
 
-      if (this.layerHistory.length === 0) {
+      // Until the layers are pulled, every layer is unknown.
+      if (this.layerHistory.length === 0 && Layers.pulled) {
         this.layerHistory.unshift({ layer: currentLayer, time: Date.now() });
         this.layerHistory = this.layerHistory.slice(0, this.layerHistoryMaxLength);
       }
