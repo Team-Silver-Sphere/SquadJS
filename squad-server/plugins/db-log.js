@@ -615,8 +615,8 @@ export default class DBLog extends BasePlugin {
     await this.syncTable(this.models.TickRate);
     await this.syncTable(this.models.PlayerCount);
     await this.syncTable(this.models.SteamUser);
+    await this.addColumnsAndIndexes();
     await this.syncTable(this.models.Player);
-    await this.addEosIDColumns();
     await this.syncTable(this.models.Wound);
     await this.syncTable(this.models.Death);
     await this.syncTable(this.models.Revive);
@@ -833,12 +833,12 @@ export default class DBLog extends BasePlugin {
     await this.savePlayer(info.player, { lastIP: info.ip });
   }
 
-  async addEosIDColumns() {
-    // sync() adds missing indexes to an existing table but not missing columns, so tables created before the
-    // EOS ID columns existed get them here, before sync() tries to index them.
+  async addColumnsAndIndexes() {
+    // Tables created before the EOS ID columns existed get them here, because sync() does not add missing columns.
+    // It adds missing indexes, but waits for a lock without a limit, so they are added here too.
     const queryInterface = this.options.database.getQueryInterface();
 
-    for (const modelName of ['Wound', 'Death', 'Revive']) {
+    for (const modelName of ['Player', 'Wound', 'Death', 'Revive']) {
       const model = this.models[modelName];
       const { tableName } = model;
       const table = await this.findTable(model);
@@ -849,12 +849,11 @@ export default class DBLog extends BasePlugin {
       );
       const findMissing = async () => {
         const existingColumns = await this.findColumns(table);
-        const indexedColumns = (await queryInterface.showIndex(table))
-          .filter((index) => index.fields.length === 1)
-          .map((index) => index.fields[0].attribute);
+        // By name, like sync() does it.
+        const existingIndexes = (await queryInterface.showIndex(table)).map((index) => index.name);
         return {
           columns: columns.filter((column) => !existingColumns.includes(column)),
-          indexes: columns.filter((column) => !indexedColumns.includes(column))
+          indexes: model._indexes.filter((index) => !existingIndexes.includes(index.name))
         };
       };
 
@@ -863,7 +862,7 @@ export default class DBLog extends BasePlugin {
 
       this.verbose(
         1,
-        `Adding EOS ID columns and indexes to ${tableName}. Indexing existing rows can take a while on a large table.`
+        `Adding columns and indexes to ${tableName}. Indexing existing rows can take a while on a large table.`
       );
 
       try {
@@ -874,11 +873,11 @@ export default class DBLog extends BasePlugin {
               queryInterface.addColumn(table, column, model.tableAttributes[column], options),
             async () => !(await findMissing()).columns.includes(column)
           );
-        for (const column of missing.indexes)
+        for (const index of missing.indexes)
           await this.runMigrationStep(
             tableName,
-            (options) => queryInterface.addIndex(table, { ...options, fields: [column] }),
-            async () => !(await findMissing()).indexes.includes(column)
+            (options) => queryInterface.addIndex(table, { ...options, ...index }),
+            async () => !(await findMissing()).indexes.includes(index)
           );
       } catch (error) {
         if (this.isPermissionError(error)) {
@@ -896,18 +895,14 @@ export default class DBLog extends BasePlugin {
         if (this.isLockError(error))
           this.verbose(
             1,
-            `Unable to add EOS ID columns and indexes to ${tableName}: another query held a lock on the table in ` +
+            `Unable to add columns and indexes to ${tableName}: another query held a lock on the table in ` +
               `${MIGRATION_LOCK_ATTEMPTS} attempts of ${MIGRATION_LOCK_TIMEOUT_SECONDS} seconds. Restart SquadJS to try again.`
           );
-        else
-          this.verbose(
-            1,
-            `Unable to add EOS ID columns and indexes to ${tableName}: ${error.message}`
-          );
+        else this.verbose(1, `Unable to add columns and indexes to ${tableName}: ${error.message}`);
         throw error;
       }
 
-      this.verbose(1, `Added EOS ID columns and indexes to ${tableName}.`);
+      this.verbose(1, `Added columns and indexes to ${tableName}.`);
     }
   }
 

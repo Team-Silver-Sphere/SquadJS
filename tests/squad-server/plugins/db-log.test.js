@@ -512,7 +512,7 @@ describe('schema option of Sequelize', () => {
   });
 });
 
-describe('EOS ID columns of an existing database', () => {
+describe('EOS ID columns and indexes of an existing database', () => {
   const columns = {
     Wound: ['victimEosID', 'attackerEosID'],
     Death: ['victimEosID', 'attackerEosID'],
@@ -532,6 +532,19 @@ describe('EOS ID columns of an existing database', () => {
           `ALTER TABLE ${queryInterface.queryGenerator.quoteTable(table)} DROP COLUMN \`${column}\``
         );
     }
+  }
+
+  // The indexes that the models have. Versions up to v4.2.0 did not add them.
+  async function findIndexes() {
+    const queryInterface = database.getQueryInterface();
+    const indexes = [];
+    for (const table of ['DBLog_Players', 'DBLog_Wounds', 'DBLog_Deaths', 'DBLog_Revives'])
+      for (const { name, unique } of await queryInterface.showIndex(table))
+        if (!unique) indexes.push(name);
+    return indexes.sort();
+  }
+  async function removeIndexes() {
+    for (const index of await findIndexes()) await database.query(`DROP INDEX \`${index}\``);
   }
 
   for (const [label, options] of [
@@ -564,6 +577,32 @@ describe('EOS ID columns of an existing database', () => {
         for (const column of names) assert.equal(indexed.filter((i) => i === column).length, 1);
       }
     });
+
+  test('are added with a lock timeout', async (t) => {
+    const oldPlugin = await startPlugin();
+    await oldPlugin.unmount();
+    const indexes = await findIndexes();
+    await removeColumns(oldPlugin);
+    await removeIndexes();
+
+    let hasTimeout = false;
+    const { runWithLockTimeout } = DBLog.prototype;
+    t.mock.method(DBLog.prototype, 'runWithLockTimeout', async function (step) {
+      hasTimeout = true;
+      await runWithLockTimeout.call(this, step);
+      hasTimeout = false;
+    });
+    const queryInterface = database.getQueryInterface();
+    for (const method of ['addColumn', 'addIndex']) {
+      const original = queryInterface[method].bind(queryInterface);
+      t.mock.method(queryInterface, method, async (...args) => {
+        assert.ok(hasTimeout);
+        return original(...args);
+      });
+    }
+    await startPlugin();
+    assert.deepEqual(await findIndexes(), indexes);
+  });
 
   for (const [name, queries] of [
     ['an expression', ['CREATE INDEX `custom` ON `DBLog_Wounds` (substr(`time`, 1, 10))']],
@@ -613,16 +652,18 @@ describe('EOS ID columns of an existing database', () => {
     );
     const messages = [];
     plugin.verbose = (level, message) => messages.push(message);
-    await plugin.addEosIDColumns();
+    await plugin.addColumnsAndIndexes();
     assert.deepEqual(calls, [
       ['findColumns', table],
       ['showIndex', table],
       ['addColumn', table],
       ['addColumn', table],
       ['addIndex', table],
+      ['addIndex', table],
+      ['addIndex', table],
       ['addIndex', table]
     ]);
-    assert.equal(messages.at(-1), 'Added EOS ID columns and indexes to DBLog_Wounds.');
+    assert.equal(messages.at(-1), 'Added columns and indexes to DBLog_Wounds.');
   });
 
   // The table of another role in "public". Sequelize sees no columns of a table that the role has no rights on.
@@ -651,7 +692,7 @@ describe('EOS ID columns of an existing database', () => {
       t,
       (sql, { exists }) => sql.includes('(:exists OR n.nspname = current_schema())') && !exists
     );
-    await plugin.addEosIDColumns();
+    await plugin.addColumnsAndIndexes();
 
     // With rights on the table, sync() uses it.
     tableExists.mock.mockImplementation(async () => true);
@@ -661,7 +702,7 @@ describe('EOS ID columns of an existing database', () => {
   test('are not added on Postgres to a table that the role may not read', async (t) => {
     const plugin = await startPlugin();
     mockPublicTable(t, (sql) => sql.includes("has_any_column_privilege(c.oid, 'SELECT')"));
-    await plugin.addEosIDColumns();
+    await plugin.addColumnsAndIndexes();
   });
 
   for (const [name, call] of [
@@ -698,7 +739,7 @@ describe('EOS ID columns of an existing database', () => {
     t.mock.method(database, 'query', async () => {
       throw databaseError('ER_NO_SUCH_TABLE');
     });
-    await plugin.addEosIDColumns();
+    await plugin.addColumnsAndIndexes();
   });
 
   test('stop the start when the table can not be read', async (t) => {
@@ -706,7 +747,7 @@ describe('EOS ID columns of an existing database', () => {
     const query = t.mock.method(database, 'query', async () => {
       throw new Error('server has gone away');
     });
-    await assert.rejects(plugin.addEosIDColumns(), /server has gone away/);
+    await assert.rejects(plugin.addColumnsAndIndexes(), /server has gone away/);
     assert.equal(query.mock.callCount(), 1);
   });
 
@@ -716,7 +757,7 @@ describe('EOS ID columns of an existing database', () => {
     t.mock.method(database.getQueryInterface(), 'addColumn', async () => {
       throw databaseError('ER_LOCK_WAIT_TIMEOUT');
     });
-    await assert.rejects(plugin.addEosIDColumns(), /failed with ER_LOCK_WAIT_TIMEOUT/);
+    await assert.rejects(plugin.addColumnsAndIndexes(), /failed with ER_LOCK_WAIT_TIMEOUT/);
   });
 
   describe('when the database user may not change the tables', () => {
@@ -727,9 +768,7 @@ describe('EOS ID columns of an existing database', () => {
       const oldPlugin = await startPlugin();
       await oldPlugin.unmount();
       await removeColumns(oldPlugin);
-      for (const table of ['DBLog_Players', 'DBLog_Wounds', 'DBLog_Deaths', 'DBLog_Revives'])
-        for (const index of await queryInterface.showIndex(table))
-          if (!index.unique) await database.query(`DROP INDEX \`${index.name}\``);
+      await removeIndexes();
 
       const messages = [];
       t.mock.method(DBLog.prototype, 'verbose', (level, message) => messages.push(message));
