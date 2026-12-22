@@ -21,8 +21,8 @@ function withoutPassword(source) {
   } catch {
     // Not a valid URL; the pattern below still applies.
   }
-  // An address without a parsed password, for example an FTP address without "ftp://".
-  return source.replace(/^([^:/@\s]+):[^@\s]+@/, '$1:***@');
+  // An address without a parsed password, for example an FTP address without "ftp://" or with "ftp//".
+  return source.replace(/^((?:[^/@\s]*\/\/)?[^:/@\s]+):[^@\s]+@/, '$1:***@');
 }
 
 // SquadJS waits for the admin lists at startup and before it emits NEW_GAME, so a slow remote list
@@ -33,7 +33,7 @@ const REMOTE_LIST_TIMEOUT = 10 * 1000;
 // the admins of that list do not disappear until the next successful fetch.
 const lastFetchedLists = new Map();
 
-export default async function fetchAdminLists(adminLists) {
+export default async function fetchAdminLists(adminLists, timeout = REMOTE_LIST_TIMEOUT) {
   Logger.verbose('SquadServer', 1, `Fetching Admin Lists...`);
 
   const groups = {};
@@ -49,7 +49,7 @@ export default async function fetchAdminLists(adminLists) {
           const resp = await axios({
             method: 'GET',
             url: `${list.source}`,
-            timeout: REMOTE_LIST_TIMEOUT
+            timeout
           });
           data = resp.data;
           break;
@@ -99,16 +99,28 @@ export default async function fetchAdminLists(adminLists) {
           const url = new URL(list.source);
           const buffer = new WritableBuffer();
           const sftpClient = new SFTPClient();
+          // The connection is destroyed instead of closed with end(): end() waits for the server, and
+          // closes nothing when the login works but SFTP is refused.
+          let timedOut = false;
+          const timer = setTimeout(() => {
+            timedOut = true;
+            sftpClient.client.destroy();
+          }, timeout);
           try {
             await sftpClient.connect({
               host: url.hostname,
               port: Number(url.port) || 22,
               username: decodeURIComponent(url.username),
-              password: decodeURIComponent(url.password)
+              password: decodeURIComponent(url.password),
+              readyTimeout: timeout,
+              retries: 0
             });
             await sftpClient.get(decodeURIComponent(url.pathname), buffer);
+          } catch (error) {
+            throw timedOut ? new Error(`No complete response within ${timeout} ms`) : error;
           } finally {
-            await sftpClient.end();
+            clearTimeout(timer);
+            sftpClient.client.destroy();
           }
           data = buffer.toString('utf8');
           break;
