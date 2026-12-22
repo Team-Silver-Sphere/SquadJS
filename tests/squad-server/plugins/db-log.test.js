@@ -311,29 +311,47 @@ describe('migration from SteamUsers to Players', () => {
     assert.deepEqual(await steamIDs(plugin), [STEAM_3]);
   });
 
-  test('other connections use the new foreign keys', async () => {
+  // Runs a function with two connections to the same old database file.
+  async function withDatabaseFile(callback) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'squadjs-test-'));
-    const storage = path.join(directory, 'db.sqlite');
+    // One attempt per query, because each waits a second for a lock.
+    const options = { storage: path.join(directory, 'db.sqlite'), retry: { max: 1 } };
     await database.close();
-    database = createDatabase({ storage });
-    const other = createDatabase({ storage });
+    database = createDatabase(options);
+    const other = createDatabase(options);
     try {
       await createOldTables();
       const plugin = new DBLog(server, { database: 'sqlite' }, { sqlite: database });
       await plugin.prepareToMount();
       await plugin.models.Player.create({ steamID: STEAM_2 });
-      await other.query('SELECT * FROM `DBLog_Wounds`'); // reads the table definitions
-      await plugin.dropAllForeignKeys();
-      await other.query(
-        `INSERT INTO \`DBLog_Wounds\` (\`server\`, \`victim\`) VALUES (1, '${STEAM_2}')`
-      );
+      await callback(plugin, other);
     } finally {
       await other.close();
       await database.close();
       fs.rmSync(directory, { recursive: true, force: true });
       database = createDatabase(); // for afterEach
     }
-  });
+  }
+
+  test('other connections use the new foreign keys', () =>
+    withDatabaseFile(async (plugin, other) => {
+      await other.query('SELECT * FROM `DBLog_Wounds`'); // reads the table definitions
+      await plugin.dropAllForeignKeys();
+      await other.query(
+        `INSERT INTO \`DBLog_Wounds\` (\`server\`, \`victim\`) VALUES (1, '${STEAM_2}')`
+      );
+    }));
+
+  test('leaves no lock when another program reads the SQLite file', (t) =>
+    withDatabaseFile(async (plugin, other) => {
+      t.mock.method(console, 'warn', () => {}); // Sequelize reports the failed transaction
+      const transaction = await other.transaction({ type: 'DEFERRED' });
+      await other.query('SELECT * FROM `DBLog_Wounds`', { transaction });
+      await assert.rejects(plugin.dropAllForeignKeys(), /SQLITE_BUSY/);
+      await transaction.rollback();
+      await plugin.models.Server.upsert({ id: 1, name: 'NewName' });
+      assert.equal(await plugin.dropAllForeignKeys(), 7);
+    }));
 
   // Replaces a method of the Player model for the first migration, and returns the messages it logged.
   async function migrateWith(t, method, implementation) {

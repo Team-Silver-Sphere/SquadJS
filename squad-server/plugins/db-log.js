@@ -1139,7 +1139,9 @@ export default class DBLog extends BasePlugin {
     const steamUsersTable = this.models.SteamUser.getTableName();
     const playersTable = this.models.Player.getTableName();
 
-    await database.transaction({ type: 'IMMEDIATE' }, async (transaction) => {
+    // EXCLUSIVE waits for other programs that read the file before it starts. With IMMEDIATE the commit waits, and
+    // when that fails, Sequelize leaves the transaction and its lock open.
+    await database.transaction({ type: 'EXCLUSIVE' }, async (transaction) => {
       const [version] = await database.query('PRAGMA schema_version', {
         transaction,
         type: QueryTypes.SELECT
