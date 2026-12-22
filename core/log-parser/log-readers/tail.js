@@ -11,8 +11,9 @@ const BUFFER_SIZE = 64 * 1024;
 const HEAD_SIZE = 1024;
 const SMB_TYPES = [0xff534d42, 0xfe534d42]; // what statfs reports for SMB 1, and for SMB 2 and 3
 
-// Follows the log across restarts of the game. When the game moves the log to a backup file, the
-// rest of the old file is read through its open file handle, then the new file from its start.
+// Follows the log across restarts of the game. The game copies the log to a backup file and empties
+// it. When another program moves the log instead, the rest of the old file is read through its open
+// file handle, then the new file from its start.
 // The log is polled, because fs.watch can miss changes on network and container mounts. A check
 // without changes is one stat call.
 //
@@ -20,9 +21,13 @@ const SMB_TYPES = [0xff534d42, 0xfe534d42]; // what statfs reports for SMB 1, an
 // still the same log. The inode number does not: sshfs gives a new log the number of the old one,
 // and tools like rsync replace the file when they copy the same log again.
 //
-// Known limit: network mounts can show new lines late, for example up to 20 seconds on sshfs, and up
-// to a minute on SMB when another program lists the folder. If the game restarts before that, the
-// last lines of the old log are lost.
+// Known limits:
+// - Network mounts can show new lines late, for example up to a minute on sshfs, and on SMB when
+//   another program lists the folder. If the game restarts before that, the last lines of the old
+//   log are lost.
+// - Lines that were written after the last check are lost when the log is emptied.
+// - When a script keeps only the last lines of the log, its first bytes change, so these lines are
+//   read again.
 export default class TailLogReader {
   constructor(queueLine, options = {}) {
     if (!('logDir' in options)) throw new Error(`logDir must be specified.`);

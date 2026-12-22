@@ -60,7 +60,7 @@ async function waitForLines(count) {
   return received;
 }
 
-// The game moves the log to a backup file and starts a new one.
+// Another program moves the log to a backup file, and the game starts a new one.
 function moveLog(newLog) {
   fs.renameSync(file, backup);
   fs.writeFileSync(file, newLog);
@@ -88,7 +88,7 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(1), ['one']);
   });
 
-  test('follows the log when the game moves it to a backup and starts a new one', async () => {
+  test('follows the log when it is moved to a backup and a new one starts', async () => {
     fs.appendFileSync(file, 'one\n');
     await waitForLines(1);
 
