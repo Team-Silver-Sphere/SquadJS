@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { Client as FTPClient } from 'basic-ftp';
-import SFTPClient from 'ssh2-sftp-client';
+import ssh2 from 'ssh2';
 import WritableBuffer from './writable-buffer.js';
 
 import axios from 'axios';
@@ -22,12 +22,59 @@ function withoutPassword(source) {
     // Not a valid URL; the pattern below still applies.
   }
   // An address without a parsed password, for example an FTP address without "ftp://" or with "ftp//".
-  return source.replace(/^((?:[^/@\s]*\/\/)?[^:/@\s]+):[^@\s]+@/, '$1:***@');
+  return source.replace(/^((?:[^/@\s]*\/\/)?[^:/@\s]+):\S+@/, '$1:***@');
 }
 
 // SquadJS waits for the admin lists at startup and before it emits NEW_GAME, so a slow remote list
 // must not hold it for long.
 const REMOTE_LIST_TIMEOUT = 10 * 1000;
+
+// Uses ssh2 directly: ssh2-sftp-client does not reject when the connection just closes, and some of
+// its errors are thrown outside the promise.
+function fetchSFTPFile(source, timeout) {
+  const url = new URL(source);
+  // URL keeps the user, password and path percent-encoded, and an IPv6 address in brackets.
+  const filePath = decodeURIComponent(url.pathname);
+  const options = {
+    host: url.hostname.replace(/^\[|\]$/g, ''),
+    port: Number(url.port) || 22,
+    username: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    readyTimeout: 0 // the timer below covers the whole fetch
+  };
+
+  return new Promise((resolve, reject) => {
+    const client = new ssh2.Client();
+    let timer = null;
+    // Only the first call counts. The listeners stay attached, because ssh2 can still emit errors
+    // while the connection closes, and an error without a listener ends the process.
+    const finish = (error, content) => {
+      clearTimeout(timer);
+      client.destroy();
+      if (error) reject(error);
+      else resolve(content.toString('utf8'));
+    };
+    timer = setTimeout(
+      () => finish(new Error(`No complete response within ${timeout} ms`)),
+      timeout
+    );
+
+    client.on('error', finish);
+    client.on('close', () => finish(new Error('The server closed the connection')));
+    client.on('ready', () => {
+      client.sftp((error, sftp) => {
+        if (error) return finish(error);
+        sftp.on('error', finish);
+        sftp.readFile(filePath, finish);
+      });
+    });
+    try {
+      client.connect(options);
+    } catch (error) {
+      finish(error);
+    }
+  });
+}
 
 // Last content that was fetched from each list. When a later fetch fails, this content is used, so
 // the admins of that list do not disappear until the next successful fetch.
@@ -95,34 +142,7 @@ export default async function fetchAdminLists(adminLists, timeout = REMOTE_LIST_
               `Invalid SFTP URI format of ${list.source}. The source must be a SFTP URI starting with the protocol. Ex: sftp://username:password@host:22/some/file.txt`
             );
           }
-          // URL keeps the user, password and path percent-encoded.
-          const url = new URL(list.source);
-          const buffer = new WritableBuffer();
-          const sftpClient = new SFTPClient();
-          // The connection is destroyed instead of closed with end(): end() waits for the server, and
-          // closes nothing when the login works but SFTP is refused.
-          let timedOut = false;
-          const timer = setTimeout(() => {
-            timedOut = true;
-            sftpClient.client.destroy();
-          }, timeout);
-          try {
-            await sftpClient.connect({
-              host: url.hostname,
-              port: Number(url.port) || 22,
-              username: decodeURIComponent(url.username),
-              password: decodeURIComponent(url.password),
-              readyTimeout: timeout,
-              retries: 0
-            });
-            await sftpClient.get(decodeURIComponent(url.pathname), buffer);
-          } catch (error) {
-            throw timedOut ? new Error(`No complete response within ${timeout} ms`) : error;
-          } finally {
-            clearTimeout(timer);
-            sftpClient.client.destroy();
-          }
-          data = buffer.toString('utf8');
+          data = await fetchSFTPFile(list.source, timeout);
           break;
         }
         default:
