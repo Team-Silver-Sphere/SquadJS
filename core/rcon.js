@@ -59,6 +59,7 @@ export default class Rcon extends EventEmitter {
     this.connected = false;
     this.autoReconnect = false;
     this.autoReconnectTimeout = null;
+    this.connectRunning = null;
 
     this.incomingData = Buffer.from([]);
     this.incomingResponse = [];
@@ -275,7 +276,18 @@ export default class Rcon extends EventEmitter {
     this.emit('RCON_ERROR', err);
   }
 
+  // Two logins on one socket make the connection unusable, so calls at the same time share one attempt.
   connect() {
+    if (this.connectRunning) return this.connectRunning;
+    if (this.loggedin && this.client.writable) return Promise.resolve();
+
+    this.connectRunning = this.openConnection().finally(() => {
+      this.connectRunning = null;
+    });
+    return this.connectRunning;
+  }
+
+  openConnection() {
     return new Promise((resolve, reject) => {
       Logger.verbose('RCON', 1, `Connecting to: ${this.host}:${this.port}`);
 
@@ -310,6 +322,9 @@ export default class Rcon extends EventEmitter {
 
       // disconnect() was called before the connection was open. No error is emitted in that case.
       const onClose = () => {
+        // The close event of the previous connection can arrive after this attempt has started. When this
+        // attempt is closed, the socket is no longer connecting.
+        if (this.client.connecting) return;
         removeListeners();
         reject(new Error('Disconnected before the connection was open.'));
       };

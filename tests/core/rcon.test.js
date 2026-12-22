@@ -569,6 +569,41 @@ describe('closing and reconnecting', () => {
     }
   );
 
+  // The close event of the old connection arrives after the new attempt has started.
+  test('connect() works right after the connection was dropped', WAITS, async () => {
+    for (const disconnect of [true, false]) {
+      const { rcon, socket, server } = setup({ responses: { After: 'back' } });
+      await rcon.connect();
+
+      rcon.recycleConnection('test');
+      if (disconnect) await rcon.disconnect();
+      await rcon.connect();
+      await sleep(50); // longer than autoReconnectDelay
+
+      assert.equal(await rcon.execute('After'), 'back');
+      assert.equal(socket.connectAttempts, 2);
+      assert.equal(server.logins, 2);
+    }
+  });
+
+  test('connect() calls at the same time share one login', WAITS, async () => {
+    const { rcon, socket, server } = setup({ responses: { After: 'back' } });
+    const first = rcon.connect();
+    await Promise.all([first, rcon.connect()]);
+    await rcon.connect(); // already logged in
+
+    assert.equal(await rcon.execute('After'), 'back');
+    assert.equal(socket.connectAttempts, 1);
+    assert.equal(server.logins, 1);
+
+    // A failed attempt is not shared with later calls.
+    await rcon.disconnect();
+    socket.failNextConnect = true;
+    await assert.rejects(rcon.connect(), /ECONNREFUSED/);
+    await rcon.connect();
+    assert.equal(server.logins, 2);
+  });
+
   test('disconnect() closes the connection when the server does not', WAITS, async () => {
     const { rcon, socket } = setup();
     await rcon.connect();

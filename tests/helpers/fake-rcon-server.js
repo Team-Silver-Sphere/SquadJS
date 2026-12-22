@@ -146,7 +146,7 @@ export function startFakeSquadServer(socket, options = {}) {
     chunkSize = 0
   } = options;
 
-  const server = { commands: [], password };
+  const server = { commands: [], logins: 0, password };
   const pendingCommands = new Map();
 
   const send = (...packets) => {
@@ -158,6 +158,7 @@ export function startFakeSquadServer(socket, options = {}) {
   socket.onClientPacket = (packet) => {
     setImmediate(() => {
       if (packet.type === SERVERDATA_AUTH) {
+        server.logins++;
         if (packet.body !== server.password) {
           socket.destroy();
           return;
