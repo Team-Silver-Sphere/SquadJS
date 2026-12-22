@@ -423,6 +423,28 @@ describe('migration from SteamUsers to Players', () => {
     assert.equal(await plugin.models.Player.count(), 2502);
   });
 
+  for (const code of ['ER_TABLEACCESS_DENIED_ERROR', '42501'])
+    test(`removes the foreign keys without the right to create a table (${code})`, async (t) => {
+      const denyCreate = ({ models }) =>
+        t.mock.method(models.SteamUserMigration, 'sync', async () => {
+          throw databaseError(code);
+        });
+      // Without that table nobody is copied: players who were deleted later would come back at every start.
+      let { plugin, messages } = await migrate(t, denyCreate);
+      assert.equal(messages.length, 1);
+      assert.match(messages[0], /^Unable to migrate .*players can be missing in Players/);
+      assert.ok(messages[0].includes(`failed with ${code}`));
+      assert.deepEqual(await steamIDs(plugin), []);
+      assert.equal(await plugin.dropAllForeignKeys(), 0);
+
+      // Nothing to report when an older version has copied the users.
+      await plugin.models.Player.bulkCreate([{ steamID: STEAM_1 }, { steamID: STEAM_3 }]);
+      ({ messages } = await migrate(t, denyCreate));
+      assert.deepEqual(messages, [
+        'Skipping migration from SteamUsers to Players: there is nothing to migrate.'
+      ]);
+    });
+
   // The table of a custom plugin with the foreign key at the end, not at the column.
   const createPlayerTimes = async (foreignKey) => {
     const sql =

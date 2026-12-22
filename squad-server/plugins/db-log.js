@@ -1053,55 +1053,69 @@ export default class DBLog extends BasePlugin {
     // Old versions saved players in SteamUsers, and wounds, deaths and revives referenced that table. Every step
     // can run again, so a migration that stops halfway continues at the next start. SteamUsers itself is kept.
     const dialect = this.options.database.getDialect();
-    try {
-      // With the Sequelize option "schema", getTableName() returns an object. Sequelize finds the foreign keys of
-      // such a table only on Postgres.
-      const hasSchema = typeof this.models.SteamUser.getTableName() !== 'string';
-      if (!MIGRATION_DIALECTS.includes(dialect) || (hasSchema && dialect !== 'postgres')) {
-        if (await this.models.SteamUser.count())
-          this.verbose(
-            1,
-            `Unable to migrate SteamUsers to Players: this is not supported on ${dialect}${
-              hasSchema ? ' with a schema' : ''
-            }. Nothing was changed.`
-          );
-        return;
-      }
-
-      const copiedUsers = await this.copySteamUsersIntoPlayers();
-      const removedForeignKeys = await this.dropAllForeignKeys();
-      if (copiedUsers !== null) await this.models.SteamUserMigration.create();
-
-      this.verbose(
-        1,
-        copiedUsers || removedForeignKeys
-          ? `Migration from SteamUsers to Players successful: copied ${
-              copiedUsers || 0
-            } users and removed ${removedForeignKeys} foreign keys.`
-          : 'Skipping migration from SteamUsers to Players: there is nothing to migrate.'
-      );
-    } catch (error) {
-      this.verbose(
-        1,
-        `Unable to migrate SteamUsers to Players: ${this.describeError(
-          error
-        )}. No data is lost, but events of ` +
-          `new players may not be saved until the migration succeeds. Restart SquadJS to try again.`
-      );
+    // With the Sequelize option "schema", getTableName() returns an object. Sequelize finds the foreign keys of
+    // such a table only on Postgres.
+    const hasSchema = typeof this.models.SteamUser.getTableName() !== 'string';
+    if (!MIGRATION_DIALECTS.includes(dialect) || (hasSchema && dialect !== 'postgres')) {
+      if (await this.models.SteamUser.count())
+        this.verbose(
+          1,
+          `Unable to migrate SteamUsers to Players: this is not supported on ${dialect}${
+            hasSchema ? ' with a schema' : ''
+          }. Nothing was changed.`
+        );
+      return;
     }
+
+    // One part can fail at every start, for example when the database user may not change the tables. The other
+    // part does not need it.
+    const run = async (part, problem) => {
+      try {
+        return await part();
+      } catch (error) {
+        this.verbose(
+          1,
+          `Unable to migrate SteamUsers to Players: ${this.describeError(error)}. ` +
+            `No data is lost, but ${problem} until the migration succeeds. Restart SquadJS to try again.`
+        );
+        return null;
+      }
+    };
+    const copiedUsers = await run(
+      () => this.copySteamUsersIntoPlayers(),
+      'players can be missing in Players'
+    );
+    const removedForeignKeys = await run(
+      () => this.dropAllForeignKeys(),
+      'events of new players may not be saved'
+    );
+    if (copiedUsers === null || removedForeignKeys === null) return;
+
+    this.verbose(
+      1,
+      copiedUsers || removedForeignKeys
+        ? `Migration from SteamUsers to Players successful: copied ${copiedUsers} users and removed ${removedForeignKeys} foreign keys.`
+        : 'Skipping migration from SteamUsers to Players: there is nothing to migrate.'
+    );
   }
 
   async copySteamUsersIntoPlayers() {
-    // Returns the number of copied users, or null when there is nothing left to copy. After a complete migration a
-    // user who is not in Players was deleted there on purpose, so they are not copied again.
+    // Returns the number of copied users. After a complete copy a user who is not in Players was deleted there on
+    // purpose, so they are not copied again. Without the table that remembers this, for example because the database
+    // user may not create it, nobody is copied, and a missing user is reported.
     const { SteamUser, SteamUserMigration, Player } = this.models;
-    if (!(await SteamUser.count())) return null;
-    await this.runMigrationStep(
-      SteamUserMigration.tableName,
-      (options) => SteamUserMigration.sync(options),
-      async () => Boolean(await this.findTable(SteamUserMigration))
-    );
-    if (await SteamUserMigration.count()) return null;
+    if (!(await SteamUser.count())) return 0;
+    let tableError = null;
+    try {
+      await this.runMigrationStep(
+        SteamUserMigration.tableName,
+        (options) => SteamUserMigration.sync(options),
+        async () => Boolean(await this.findTable(SteamUserMigration))
+      );
+      if (await SteamUserMigration.count()) return 0;
+    } catch (error) {
+      tableError = error;
+    }
 
     let copied = 0;
     let lastSteamID = null;
@@ -1113,7 +1127,7 @@ export default class DBLog extends BasePlugin {
         limit: MIGRATION_BATCH_SIZE,
         raw: true
       });
-      if (users.length === 0) return copied;
+      if (users.length === 0) break;
       lastSteamID = users[users.length - 1].steamID;
 
       const findMissing = async () => {
@@ -1128,6 +1142,7 @@ export default class DBLog extends BasePlugin {
 
       const missing = await findMissing();
       if (missing.length === 0) continue;
+      if (tableError) throw tableError;
 
       // Another instance can copy the same users at the same time. MySQL and MariaDB also ignore other errors
       // here, so check the result.
@@ -1140,6 +1155,9 @@ export default class DBLog extends BasePlugin {
       if (failed.length > 0) throw new Error(`${failed.length} users could not be copied`);
       copied += missing.length;
     }
+
+    if (!tableError) await SteamUserMigration.create();
+    return copied;
   }
 
   async dropAllForeignKeys() {
