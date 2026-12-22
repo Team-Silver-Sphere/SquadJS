@@ -354,15 +354,29 @@ describe('damage, wounds and deaths', () => {
     assert.equal(wounded.weapon, 'BP_Soldier_RU_Rifleman');
   });
 
-  test('PLAYER_DIED includes the wound data and sets woundTime to the time of death', async () => {
+  test('PLAYER_DIED includes the wound data and the time of the wound', async () => {
     const events = await parseLines(parser, lines.playerWounded, lines.playerDied);
     const died = events[1].data;
     assert.equal(events[1].name, 'PLAYER_DIED');
     assert.equal(died.victimName, 'TestVictim');
     assert.equal(died.attackerEOSID, EOS_1);
     assert.equal(died.attackerSteamID, STEAM_1);
-    assert.equal(died.woundTime.toISOString(), '2024-08-03T15:19:14.524Z');
+    assert.equal(died.woundTime.toISOString(), '2024-08-03T15:19:09.101Z');
     assert.equal(died.time.toISOString(), '2024-08-03T15:19:14.524Z');
+  });
+
+  test('PLAYER_DIED without a wound since the last death or revive has the time of death', async () => {
+    const laterDeath = lines.playerDied.replace('15.19.14:524', '15.30.00:000');
+    for (const earlier of [
+      [],
+      [lines.playerDamaged],
+      [lines.playerWounded, lines.playerDied],
+      [lines.playerWounded, lines.playerRevived]
+    ]) {
+      const events = await parseLines(parser, ...earlier, laterDeath);
+      const died = events.pop().data;
+      assert.equal(died.woundTime.toISOString(), '2024-08-03T15:30:00.000Z');
+    }
   });
 
   test("PLAYER_REVIVED includes the victim's wound, not the last wound of the reviver", async () => {
