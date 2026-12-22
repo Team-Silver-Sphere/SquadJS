@@ -47,6 +47,9 @@ export default class SquadServer extends EventEmitter {
 
     // Set by unwatch(), so that nothing that is still running starts the polling or a connection again.
     this.stopped = false;
+    // Counts the unwatch() calls, so that a watch() from before the last one does not continue when watch() is
+    // called again.
+    this.unwatchCount = 0;
     this.restartRCONRunning = null;
     this.restartLogParserRunning = null;
 
@@ -80,6 +83,7 @@ export default class SquadServer extends EventEmitter {
 
   async watch() {
     this.stopped = false;
+    const { unwatchCount } = this;
 
     Logger.verbose(
       'SquadServer',
@@ -100,14 +104,16 @@ export default class SquadServer extends EventEmitter {
 
     this.admins = await fetchAdminLists(this.options.adminLists);
 
+    if (this.unwatchCount !== unwatchCount) return;
     await this.connectRCON();
+    if (this.unwatchCount !== unwatchCount) return;
     await this.updateSquadList();
     await this.updatePlayerList(this);
     await this.updateLayerInformation();
     await this.updateA2SInformation();
 
     await this.restartLogParserRunning?.catch(() => {});
-    if (this.stopped) return;
+    if (this.unwatchCount !== unwatchCount) return;
     await this.logParser.watch();
 
     Logger.verbose('SquadServer', 1, `Watching ${this.serverName}...`);
@@ -117,6 +123,7 @@ export default class SquadServer extends EventEmitter {
 
   async unwatch() {
     this.stopped = true;
+    this.unwatchCount++;
     clearTimeout(this.updatePlayerListTimeout);
     clearTimeout(this.updateSquadListTimeout);
     clearTimeout(this.updateLayerInformationTimeout);
@@ -243,10 +250,10 @@ export default class SquadServer extends EventEmitter {
   }
 
   async connectRCON() {
-    const rcon = this.rcon;
+    const { rcon, unwatchCount } = this;
     // Auto reconnect starts only after the first successful login. When SquadJS starts while the Squad server is
     // still starting (both restart together), the first attempt is refused and must be repeated here.
-    while (!this.stopped) {
+    while (!this.stopped && this.unwatchCount === unwatchCount) {
       // A restart replaced the instance and connects the new one.
       if (this.rcon !== rcon) return this.restartRCONRunning;
 
@@ -263,6 +270,7 @@ export default class SquadServer extends EventEmitter {
         await delay(rcon.autoReconnectDelay);
       }
     }
+    Logger.verbose('SquadServer', 1, 'Not connecting to RCON: unwatch() was called.');
   }
 
   setupLogParser() {
@@ -404,12 +412,17 @@ export default class SquadServer extends EventEmitter {
       this.emit('PLAYER_REVIVED', data);
     });
 
+    // The next log lines are processed during the first await and can already need the suffix, so it is set
+    // before. A player who is not in the list yet gets it from the log parser when the list is updated.
+    const setSuffix = ({ playerEOSID, playerSuffix }) => {
+      const player = this.players.find(({ eosID }) => eosID === playerEOSID);
+      if (player) player.suffix = playerSuffix;
+    };
+
     this.logParser.on('PLAYER_POSSESS', async (data) => {
+      setSuffix(data);
       data.player = await this.getPlayerByEOSID(data.playerEOSID);
-      if (data.player) {
-        data.player.possessClassname = data.possessClassname;
-        data.player.suffix = data.playerSuffix;
-      }
+      if (data.player) data.player.possessClassname = data.possessClassname;
 
       delete data.playerSuffix;
 
@@ -417,8 +430,8 @@ export default class SquadServer extends EventEmitter {
     });
 
     this.logParser.on('PLAYER_UNPOSSESS', async (data) => {
+      setSuffix(data);
       data.player = await this.getPlayerByEOSID(data.playerEOSID);
-      if (data.player) data.player.suffix = data.playerSuffix;
 
       delete data.playerSuffix;
 
@@ -449,7 +462,10 @@ export default class SquadServer extends EventEmitter {
     } catch (err) {
       Logger.verbose('SquadServer', 1, 'Failed to stop LogParser instance when restarting.', err);
     }
-    if (this.stopped) return;
+    if (this.stopped) {
+      Logger.verbose('SquadServer', 1, 'Not watching the log file: unwatch() was called.');
+      return;
+    }
 
     Logger.verbose('SquadServer', 1, 'Setting up new LogParser instance...');
     this.setupLogParser();

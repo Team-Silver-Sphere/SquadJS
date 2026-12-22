@@ -1,8 +1,8 @@
 import axios from 'axios';
 
 /**
- * axios.get() that always ends within `timeout` milliseconds. The timeout option of axios only counts
- * while the connection is open and silent, so it does not end a connection attempt without an answer.
+ * axios.get() that always ends within `timeout` milliseconds. The timeout option of axios does not
+ * limit an answer that arrives slowly in small parts.
  */
 export default async function getWithTimeout(url, timeout) {
   const source = axios.CancelToken.source();

@@ -75,6 +75,23 @@ describe('players in the log', () => {
       await server.updatePlayerList();
       assert.equal((await damagedBy()).eosID, EOS_1);
     });
+
+    test(`a damage line directly after ${key} finds the player`, async () => {
+      responses.ListPlayers = ONE;
+      await server.updatePlayerList();
+      const events = recordEvents(server, 'DEPLOYABLE_DAMAGED');
+
+      // Read together: the queue does not wait for the event handlers between lines.
+      const { queue } = server.logParser;
+      queue.push([lines[key], lines.deployableDamaged, lines.deployableDamaged]);
+      await queue.drain();
+      await waitFor(() => events.length === 2);
+
+      assert.deepEqual(
+        events.map(({ data }) => data.player?.eosID),
+        [EOS_1, EOS_1]
+      );
+    });
   }
 
   test('suffix and controller are kept when the log parser is restarted', async () => {

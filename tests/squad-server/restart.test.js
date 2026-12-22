@@ -3,6 +3,7 @@ import { describe, test } from 'node:test';
 
 import { Layers } from '../../squad-server/layers/index.js';
 
+import { captureLogger } from '../helpers/capture-logger.js';
 import { sleep, waitFor } from '../helpers/fake-rcon-server.js';
 import { silenceLogger } from '../helpers/quiet-logger.js';
 import { createSquadServer } from '../helpers/squad-server.js';
@@ -56,6 +57,24 @@ describe('restartRCON', () => {
 
     assert.equal(first.connectAttempts, 1);
     assert.equal(server.sockets[1].connectAttempts, 1);
+    assert.equal(server.rcon.loggedin, true);
+  });
+
+  // watch() connects the instance that the restart is connecting at that moment.
+  test('a restart while watch() is still loading the layers logs in once', WAITS, async (t) => {
+    const server = createSquadServer(t);
+    let layersLoaded;
+    t.mock.method(Layers, 'pull', () => new Promise((resolve) => (layersLoaded = resolve)));
+
+    const watched = server.watch();
+    const restarted = server.restartRCON();
+    await waitFor(() => server.sockets[1].connectAttempts === 1);
+    layersLoaded();
+    await Promise.all([watched, restarted]);
+
+    assert.equal(server.squadServers[1].logins, 1);
+    assert.equal(server.sockets[1].connectAttempts, 1);
+    assert.equal(openSockets(server).length, 1);
     assert.equal(server.rcon.loggedin, true);
   });
 });
@@ -132,6 +151,37 @@ describe('unwatch', () => {
     await Promise.all(updates);
 
     for (const timer of timers) assert.equal(server[timer]._destroyed, true, timer);
+  });
+
+  test('a watch() from before does not continue when watch() is called again', WAITS, async (t) => {
+    const server = createSquadServer(t);
+    const [socket] = server.sockets;
+    socket.failNextConnect = true;
+
+    const first = server.watch();
+    await waitFor(() => socket.connectAttempts === 1 && socket.destroyed);
+    await server.unwatch();
+    await Promise.all([first, server.watch()]);
+    await sleep(60);
+
+    assert.equal(server.squadServers[0].logins, 1);
+    assert.equal(server.pings, 1);
+    assert.equal(server.logParser.logReader.watching, 1);
+  });
+
+  test('a restart after unwatch() logs that it does not connect', WAITS, async (t) => {
+    const logged = captureLogger(t);
+    const server = createSquadServer(t);
+    await start(server);
+    await server.unwatch();
+
+    await server.restartRCON();
+    assert.match(logged.at(-1), /Not connecting to RCON: unwatch\(\) was called/);
+    await server.restartLogParser();
+    assert.match(logged.at(-1), /Not watching the log file: unwatch\(\) was called/);
+
+    assert.equal(server.sockets[1].connectAttempts, 0);
+    assert.equal(activeReaders(server).length, 0);
   });
 
   test('a restart that is still running does not connect again', WAITS, async (t) => {

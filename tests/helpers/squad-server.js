@@ -7,13 +7,19 @@ import SquadServer from '../../squad-server/index.js';
 import { attachFakeSocket, startFakeSquadServer } from './fake-rcon-server.js';
 
 // A SquadServer without network or log file: every Rcon instance gets a fake Squad server and every
-// LogParser a fake log reader. `sockets` and `logReaders` list all of them, also after restarts.
+// LogParser a fake log reader. `sockets`, `squadServers` and `logReaders` list all of them, also after
+// restarts. watch() does not ping the SquadJS API.
 class TestSquadServer extends SquadServer {
   setupRCON() {
     super.setupRCON();
     const socket = attachFakeSocket(this.rcon);
-    startFakeSquadServer(socket, { responses: this.options.responses });
+    const squadServer = startFakeSquadServer(socket, { responses: this.options.responses });
     (this.sockets = this.sockets || []).push(socket);
+    (this.squadServers = this.squadServers || []).push(squadServer);
+  }
+
+  async pingSquadJSAPI() {
+    this.pings = (this.pings || 0) + 1;
   }
 
   setupLogParser() {
