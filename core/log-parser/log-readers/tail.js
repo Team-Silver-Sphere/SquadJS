@@ -36,7 +36,8 @@ export default class TailLogReader {
   }
 
   async watch() {
-    await this.unwatch();
+    // Not awaited: nothing may run before the new session is set, so the last call always wins.
+    this.unwatch();
 
     const session = {
       stopped: false,

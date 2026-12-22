@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, mock, test } from 'node:test';
+import { after, afterEach, beforeEach, describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -46,6 +46,8 @@ afterEach(async () => {
   fs.rmSync(logDir, { recursive: true, force: true });
   assert.equal(leftOpen.length, 0, 'a log file was left open');
 });
+// A reader that was not stopped would keep the test process running.
+after(() => setTimeout(() => process.exit(1), 5000).unref());
 
 async function waitForLines(count) {
   for (let i = 0; i < 300 && received.length < count; i++) await delay(10);
@@ -187,6 +189,42 @@ describe('TailLogReader', () => {
     fs.appendFileSync(file, 'after unwatch\n');
     await delay(100);
     assert.deepEqual(received, []);
+  });
+
+  // Every call of open() takes the next one of these times.
+  function slowOpen(...delays) {
+    const { open } = fs.promises;
+    mock.method(fs.promises, 'open', async (...args) => {
+      const handle = await open(...args);
+      await delay(delays.shift());
+      return handle;
+    });
+  }
+
+  test('a second watch() call stops the first one', async () => {
+    // The first file is open after the second one, and then before it.
+    slowOpen(30, 5, 5, 30);
+    for (let i = 0; i < 2; i++) {
+      received.length = 0;
+      await Promise.all([reader.watch(), reader.watch()]);
+      fs.appendFileSync(file, 'one\n');
+      await waitForLines(1);
+      await delay(50);
+      assert.deepEqual(received, ['one']);
+    }
+  });
+
+  test('unwatch() also stops a reader that is still opening the log', async () => {
+    slowOpen(30, 30);
+    for (const wait of [0, 10]) {
+      const started = reader.watch();
+      if (wait) await delay(wait);
+      await reader.unwatch();
+      await started;
+      fs.appendFileSync(file, 'after unwatch\n');
+      await delay(50);
+      assert.deepEqual(received, []);
+    }
   });
 
   test('accepts the poll interval as a string and has a default', () => {
