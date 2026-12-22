@@ -11,7 +11,13 @@ updates:
       prefix: chore
       include: scope
     groups:
-      # Minor and patch updates come in one PR; major updates get their own PR each,
+      # ESLint and its configs need matching major versions, and npm refuses to install
+      # mismatched ones, so these are updated together in one PR.
+      linting:
+        patterns:
+          - 'eslint*'
+          - prettier
+      # Minor and patch updates come in one PR; other major updates get their own PR each,
       # since they are the ones likely to break SquadJS.
       minor-and-patch:
         update-types:
