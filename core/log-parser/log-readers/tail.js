@@ -6,9 +6,10 @@ import { StringDecoder } from 'string_decoder';
 import Logger from '../../logger.js';
 
 const DEFAULT_POLL_INTERVAL = 100;
-const ERROR_RETRY_DELAY = 1000;
+const SLOW_POLL_INTERVAL = 2000;
 const BUFFER_SIZE = 64 * 1024;
 const HEAD_SIZE = 1024;
+const SMB_TYPES = [0xff534d42, 0xfe534d42]; // what statfs reports for SMB 1, and for SMB 2 and 3
 
 // Follows the log across restarts of the game. When the game moves the log to a backup file, the
 // rest of the old file is read through its open file handle, then the new file from its start.
@@ -30,7 +31,7 @@ export default class TailLogReader {
     const pollInterval = Number(options.pollInterval);
     this.pollInterval =
       pollInterval > 0 && pollInterval < 2 ** 31 ? pollInterval : DEFAULT_POLL_INTERVAL;
-    this.errorRetryDelay = ERROR_RETRY_DELAY;
+    this.slowPollInterval = SLOW_POLL_INTERVAL; // after errors, and on SMB mounts
 
     // Plugins can listen to this emitter for raw log lines.
     this.reader = new EventEmitter();
@@ -84,6 +85,7 @@ export default class TailLogReader {
   }
 
   async run(session) {
+    const isOnSmb = await this.isOnSmb().catch(() => false);
     while (!session.stopped) {
       let delay = this.pollInterval;
       try {
@@ -99,8 +101,15 @@ export default class TailLogReader {
           const isUnusable = error.syscall === 'read' && session.lastError;
           if (isUnusable || error.code === 'EPERM') await this.closeFile(session);
           this.logError(session, error);
-          delay = this.errorRetryDelay;
+          delay = this.slowPollInterval;
         }
+      }
+      // As long as a file is open on an SMB mount, its path leads to it, even when the log was
+      // moved, and new lines are hidden or NUL bytes. So the file is only open while it is read.
+      // SMB clients really close it a second later, so the next check waits for that.
+      if (isOnSmb) {
+        await this.closeFile(session);
+        delay = this.slowPollInterval;
       }
       if (!session.stopped)
         await new Promise((resolve) => {
@@ -112,6 +121,14 @@ export default class TailLogReader {
         });
     }
     await this.closeFile(session);
+  }
+
+  // Windows reports the network path of a drive, and Linux the type of the file system.
+  async isOnSmb() {
+    const realPath = await fs.promises.realpath(this.filePath);
+    if (realPath.startsWith('\\\\')) return true;
+    const { type } = await fs.promises.statfs(this.filePath);
+    return SMB_TYPES.includes(type);
   }
 
   async check(session) {
@@ -167,7 +184,7 @@ export default class TailLogReader {
       const length = Math.min(buffer.length, limit - position);
       const { bytesRead } = await file.read(buffer, 0, length, position);
       let bytes = buffer.subarray(0, bytesRead);
-      // 9p mounts, which WSL uses for Windows folders, can return NUL bytes for lines that were
+      // SMB and 9p, which WSL uses for Windows folders, can return NUL bytes for lines that were
       // written after the file was opened. check() opens the log again then, and reads only up to
       // the size from before that.
       if (limit === Infinity && bytes.includes(0)) bytes = bytes.subarray(0, bytes.indexOf(0));

@@ -37,7 +37,7 @@ beforeEach(async () => {
     filename: 'SquadGame.log',
     pollInterval: 10
   });
-  reader.errorRetryDelay = 40;
+  reader.slowPollInterval = 40;
   await reader.watch();
 });
 afterEach(async () => {
@@ -365,46 +365,71 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(202), ['one', 'two', ...newLines]);
   });
 
-  test('follows the log on a mount with 9p', async () => {
-    await reader.unwatch();
-    await waitFor(() => !openedFiles.some(isOpen));
+  // As long as a file is open on these mounts, its path leads to it, even when the log was moved,
+  // and it has NUL bytes instead of new lines. SMB clients close a file later than the reader, and
+  // most of them also hide the new size until then.
+  for (const [name, type, closeDelay, hidesSize, realPath] of [
+    ['9p', 0xef53, 0, false],
+    ['SMB 1', 0xff534d42, 20, true],
+    ['SMB 3', 0xfe534d42, 20, true],
+    ['SMB 3 without a cache for sizes', 0xfe534d42, 20, false],
+    ['SMB on Windows', 0, 20, true, '\\\\server\\logs\\SquadGame.log']
+  ])
+    test(`follows the log on a mount with ${name}`, async () => {
+      await reader.unwatch();
+      await waitFor(() => !openedFiles.some(isOpen));
 
-    // As long as a file is open, its path leads to it, even when the log was moved, and it has NUL
-    // bytes instead of new lines.
-    let log;
-    const look = () => {
-      const stats = fs.statSync(file, { bigint: true });
-      if (!openedFiles.some(isOpen)) log = { ino: stats.ino, content: fs.readFileSync(file) };
-      const content = Buffer.alloc(Number(stats.size));
-      log.content.copy(content);
-      return { stats: { ...stats, ino: log.ino }, content };
-    };
-    let lateLine = '';
-    const { open } = fs.promises;
-    mock.method(fs.promises, 'stat', async () => look().stats);
-    mock.method(fs.promises, 'open', async (...args) => {
-      look();
-      const handle = await open(...args);
-      fs.appendFileSync(file, lateLine);
-      lateLine = '';
-      handle.stat = async () => look().stats;
-      handle.read = async (buffer, offset, length, position) => {
-        const bytes = look().content.subarray(position, position + length);
-        return { buffer, bytesRead: bytes.copy(buffer, offset) };
+      let log;
+      let closeTime = 0;
+      const look = () => {
+        const stats = fs.statSync(file, { bigint: true });
+        if (!openedFiles.some(isOpen) && Date.now() >= closeTime + closeDelay)
+          log = { stats, content: fs.readFileSync(file) };
+        const content = Buffer.alloc(Number(stats.size));
+        log.content.copy(content);
+        return { stats: hidesSize ? log.stats : { ...stats, ino: log.stats.ino }, content };
       };
-      return handle;
+      let lateLine = '';
+      const { open } = fs.promises;
+      mock.method(fs.promises, 'statfs', async () => ({ type }));
+      mock.method(fs.promises, 'realpath', async () => realPath ?? file);
+      mock.method(fs.promises, 'stat', async () => look().stats);
+      mock.method(fs.promises, 'open', async (...args) => {
+        look();
+        const handle = await open(...args);
+        fs.appendFileSync(file, lateLine);
+        lateLine = '';
+        const { close } = handle;
+        handle.close = async () => {
+          await close.call(handle);
+          closeTime = Date.now();
+        };
+        handle.stat = async () => look().stats;
+        handle.read = async (buffer, offset, length, position) => {
+          const bytes = look().content.subarray(position, position + length);
+          return { buffer, bytesRead: bytes.copy(buffer, offset) };
+        };
+        return handle;
+      });
+
+      await reader.watch();
+      await delay(20); // the first check still uses the file that watch() opened
+      fs.appendFileSync(file, 'one\n');
+      await waitForLines(1);
+      lateLine = 'three\n'; // written just after the log was opened
+      fs.appendFileSync(file, 'two\n');
+      await waitForLines(3);
+      moveLog('new\n');
+      await waitForLines(4);
+      moveLog(longLog);
+      assert.deepEqual(await waitForLines(204), ['one', 'two', 'three', 'new', ...newLines]);
     });
 
+  test('works on a system without statfs', async () => {
+    mock.method(fs.promises, 'statfs', fail('statfs', 'ENOSYS'));
     await reader.watch();
     fs.appendFileSync(file, 'one\n');
-    await waitForLines(1);
-    lateLine = 'three\n'; // written just after the log was opened
-    fs.appendFileSync(file, 'two\n');
-    await waitForLines(3);
-    moveLog('new\n');
-    await waitForLines(4);
-    moveLog(longLog);
-    assert.deepEqual(await waitForLines(204), ['one', 'two', 'three', 'new', ...newLines]);
+    assert.deepEqual(await waitForLines(1), ['one']);
   });
 
   test('skips NUL bytes in the log', async () => {
