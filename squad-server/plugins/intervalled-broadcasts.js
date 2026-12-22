@@ -31,7 +31,7 @@ export default class IntervalledBroadcasts extends BasePlugin {
   constructor(server, options, connectors) {
     super(server, options, connectors);
 
-    this.broadcast = this.broadcast.bind(this);
+    this.broadcast = this.catchErrors(this.broadcast);
   }
 
   async mount() {
@@ -43,6 +43,8 @@ export default class IntervalledBroadcasts extends BasePlugin {
   }
 
   async broadcast() {
+    if (this.options.broadcasts.length === 0) return;
+
     await this.server.rcon.broadcast(this.options.broadcasts[0]);
     this.options.broadcasts.push(this.options.broadcasts.shift());
   }
