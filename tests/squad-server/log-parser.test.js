@@ -343,6 +343,13 @@ describe('players joining and leaving', () => {
 });
 
 describe('damage, wounds and deaths', () => {
+  // Changes a line to one without a known attacker or weapon. These emit nothing.
+  const unknownHits = {
+    'with INVALID IDs': (line) => line.replace(`EOS: ${EOS_1} steam: ${STEAM_1}`, 'INVALID'),
+    'without a weapon': (line) => line.replace(/caused by .*/, 'caused by nullptr'),
+    'without an attacker': (line) => line.replace(/from .*/, 'from nullptr caused by nullptr')
+  };
+
   test('PLAYER_DAMAGED parses the attacker and remembers its controller', async () => {
     const data = only(await parseLines(parser, lines.playerDamaged));
     assert.equal(data.victimName, 'TestVictim');
@@ -384,8 +391,8 @@ describe('damage, wounds and deaths', () => {
       [],
       [lines.playerDamaged],
       [lines.playerWounded, lines.playerDied],
-      [lines.playerWounded, lines.playerDied.replace(`EOS: ${EOS_1} steam: ${STEAM_1}`, 'INVALID')],
-      [lines.playerWounded, lines.playerRevived]
+      [lines.playerWounded, lines.playerRevived],
+      ...Object.values(unknownHits).map((change) => [lines.playerWounded, change(lines.playerDied)])
     ]) {
       const events = await parseLines(parser, ...earlier, laterDeath);
       const died = events.pop().data;
@@ -433,11 +440,26 @@ describe('damage, wounds and deaths', () => {
     assert.equal(events[1].data.woundTime, undefined);
   });
 
-  for (const key of ['playerDamaged', 'playerWounded', 'playerDied']) {
-    test(`${key} with INVALID IDs is ignored`, async () => {
-      const line = lines[key].replace(`EOS: ${EOS_1} steam: ${STEAM_1}`, 'INVALID');
-      assert.notEqual(line, lines[key]);
-      assert.deepEqual(await parseLines(parser, line), []);
+  for (const [name, change] of Object.entries(unknownHits)) {
+    for (const key of ['playerDamaged', 'playerWounded', 'playerDied'])
+      test(`${key} ${name} is ignored`, async () => {
+        const line = change(lines[key]);
+        assert.notEqual(line, lines[key]);
+        assert.deepEqual(await parseLines(parser, line), []);
+      });
+
+    test(`a wound ${name} replaces the hits before it`, async () => {
+      const wound = change(lines.playerWounded).replace('15.19.09:101', '15.19.12:000');
+      for (const last of [lines.playerDied, lines.playerRevived])
+        for (const earlier of [lines.playerDamaged, lines.playerWounded]) {
+          const { data } = (await parseLines(parser, earlier, wound, last)).pop();
+          assert.equal(data.woundTime.toISOString(), '2024-08-03T15:19:12.000Z');
+          assert.equal(data.attackerName, undefined);
+          if (last === lines.playerDied) continue; // has its own attacker and weapon
+          assert.equal(data.attackerEOSID, undefined);
+          assert.equal(data.weapon, undefined);
+          assert.equal(data.damage, undefined);
+        }
     });
   }
 });
