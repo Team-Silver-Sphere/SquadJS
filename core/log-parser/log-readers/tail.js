@@ -25,7 +25,8 @@ const SMB_TYPES = [0xff534d42, 0xfe534d42]; // what statfs reports for SMB 1, an
 // - Network mounts can show new lines late, for example up to a minute on sshfs, and on SMB when
 //   another program lists the folder. If the game restarts before that, the last lines of the old
 //   log are lost.
-// - Lines that were written after the last check are lost when the log is emptied.
+// - Lines that were written after the last check are lost when the log is emptied, and on Windows,
+//   where it is only open while it is read, also when it is moved.
 // - When a script keeps only the last lines of the log, its first bytes change, so these lines are
 //   read again.
 export default class TailLogReader {
@@ -101,25 +102,23 @@ export default class TailLogReader {
         await this.check(session);
         session.lastError = null;
       } catch (error) {
-        // The log is missing for a moment while the game replaces it.
-        if (error.code !== 'ENOENT') {
+        // The log is missing for a moment while it is replaced. On Windows it can be locked while a
+        // tool copies another file over it.
+        if (error.code !== 'ENOENT' && error.code !== 'EBUSY') {
           // The file stays open: if the log is moved in the meantime, only this file has the last
           // lines. It is only opened again when reading fails twice, for example on sshfs after a
-          // reconnect. Windows can report EPERM for a deleted log until every program closed it,
-          // and the game cannot create a new one before that.
-          const isUnusable = error.syscall === 'read' && session.lastError;
-          if (isUnusable || error.code === 'EPERM') await this.closeFile(session);
+          // reconnect.
+          if (error.syscall === 'read' && session.lastError) await this.closeFile(session);
           this.logError(session, error);
           delay = this.slowPollInterval;
         }
       }
-      // As long as a file is open on an SMB mount, its path leads to it, even when the log was
-      // moved, and new lines are hidden or NUL bytes. So the file is only open while it is read.
+      // As long as a file is open on Windows, no other file can be renamed over it, and its folder
+      // cannot be renamed. On an SMB mount its path leads to it, even when the log was moved, and
+      // new lines are hidden or NUL bytes. So the file is only open there while it is read.
+      if (isOnSmb || process.platform === 'win32') await this.closeFile(session);
       // SMB clients really close it a second later, so the next check waits for that.
-      if (isOnSmb) {
-        await this.closeFile(session);
-        delay = this.slowPollInterval;
-      }
+      if (isOnSmb) delay = this.slowPollInterval;
       if (!session.stopped)
         await new Promise((resolve) => {
           const timer = setTimeout(resolve, delay);

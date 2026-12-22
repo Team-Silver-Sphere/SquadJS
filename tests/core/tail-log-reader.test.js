@@ -69,6 +69,9 @@ function moveLog(newLog) {
 const newLines = Array.from({ length: 200 }, (_, i) => `new line ${i}`);
 const longLog = `${newLines.join('\n')}\n`;
 
+// For tests that need the open file of the log. On Windows the reader closes it after every check.
+const testOpenLog = process.platform === 'win32' ? test.skip : test;
+
 const fail =
   (syscall, code = 'EIO') =>
   async () => {
@@ -88,7 +91,7 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(1), ['one']);
   });
 
-  test('follows the log when it is moved to a backup and a new one starts', async () => {
+  testOpenLog('follows the log when it is moved to a backup and a new one starts', async () => {
     fs.appendFileSync(file, 'one\n');
     await waitForLines(1);
 
@@ -218,7 +221,7 @@ describe('TailLogReader', () => {
       assert.deepEqual(await waitForLines(3), ['one', 'two', 'new']);
     });
 
-  test('reads the end of the old log when it was moved while stat failed', async () => {
+  testOpenLog('reads the end of the old log when it was moved while stat failed', async () => {
     fs.appendFileSync(file, 'one\n');
     await waitForLines(1);
     const stat = mock.method(fs.promises, 'stat', fail('stat'));
@@ -230,7 +233,7 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(3), ['one', 'last line of the old log', 'new']);
   });
 
-  test('reads the end of the old log when it is moved just after an error', async () => {
+  testOpenLog('reads the end of the old log when it is moved just after an error', async () => {
     const { open } = fs.promises;
     mock.method(fs.promises, 'open', async (...args) => {
       await delay(50);
@@ -243,7 +246,7 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(2), ['last line of the old log', 'new']);
   });
 
-  test('reads the end of the old log when a read failed', async () => {
+  testOpenLog('reads the end of the old log when a read failed', async () => {
     const failOnce = () => mock.method(openedFiles.at(-1), 'read', fail('read'), { times: 1 });
 
     const read = failOnce();
@@ -259,13 +262,20 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(5), ['one', 'two', 'three', 'four', 'five']);
   });
 
-  test('closes the log on EPERM, so that Windows can finish deleting it', async () => {
-    const stat = mock.method(fs.promises, 'stat', fail('stat', 'EPERM'));
-    await waitFor(() => !openedFiles.some(isOpen));
-    assert.ok(!openedFiles.some(isOpen));
-    fs.appendFileSync(file, 'one\n');
-    stat.mock.restore();
-    assert.deepEqual(await waitForLines(1), ['one']);
+  // Windows does not rename a file over one that is open.
+  test('does not keep the log open on Windows', async (t) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    t.after(() => Object.defineProperty(process, 'platform', platform));
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const copies = ['one\n', 'one\ntwo\n'];
+    for (const [i, copy] of copies.entries()) {
+      await waitFor(() => !openedFiles.some(isOpen));
+      assert.ok(!openedFiles.some(isOpen));
+      fs.writeFileSync(backup, copy);
+      fs.renameSync(backup, file);
+      await waitForLines(i + 1);
+    }
+    assert.deepEqual(received, ['one', 'two']);
   });
 
   // Changes what stat reports, for the path and for files that are opened from now on.
@@ -287,7 +297,7 @@ describe('TailLogReader', () => {
     changeStats((stats) => Object.assign(stats, { ino }));
   }
 
-  test('follows a new log that has the inode number of the old one', async () => {
+  testOpenLog('follows a new log that has the inode number of the old one', async () => {
     keepInode();
     fs.appendFileSync(file, 'one\n');
     await waitForLines(1);
@@ -298,7 +308,7 @@ describe('TailLogReader', () => {
     assert.deepEqual(received, ['one', 'last line of the old log', 'new']);
   });
 
-  test('follows such a log when it is already longer than the old one', async () => {
+  testOpenLog('follows such a log when it is already longer than the old one', async () => {
     let stats = fs.statSync(file, { bigint: true });
     const { ino } = stats;
     changeStats(() => stats);
@@ -340,7 +350,7 @@ describe('TailLogReader', () => {
       assert.deepEqual(received, newLines);
     });
 
-  test('reads the end of the old log when stat shows the move later', async () => {
+  testOpenLog('reads the end of the old log when stat shows the move later', async () => {
     fs.appendFileSync(file, 'one\n');
     await waitForLines(1);
     const cached = fs.statSync(file, { bigint: true });
@@ -479,11 +489,14 @@ describe('TailLogReader', () => {
       stat.mock.restore();
       await delay(100);
     }
-    // While the game replaces the log it can be missing. That is not an error.
-    const stat = mock.method(fs.promises, 'stat', fail('stat', 'ENOENT'));
-    await delay(200);
-    assert.ok(stat.mock.callCount() > 8);
-    assert.equal(log.mock.callCount(), 2);
+    // While the log is replaced it can be missing, or locked on Windows. That is not an error.
+    for (const code of ['ENOENT', 'EBUSY']) {
+      const stat = mock.method(fs.promises, 'stat', fail('stat', code));
+      await delay(200);
+      assert.ok(stat.mock.callCount() > 8);
+      assert.equal(log.mock.callCount(), 2);
+      stat.mock.restore();
+    }
   });
 
   // Windows cannot overwrite the backup while the reader still has it open.
