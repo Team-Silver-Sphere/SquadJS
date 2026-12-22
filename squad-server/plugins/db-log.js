@@ -615,6 +615,7 @@ export default class DBLog extends BasePlugin {
     this.match = await this.models.Match.findOne({
       where: { server: this.options.overrideServerID || this.server.id, endTime: null }
     });
+    if (this.match && this.isOtherLayer(this.match)) await this.closeMissedMatch();
 
     this.server.on('TICK_RATE', this.onTickRate);
     this.server.on('UPDATED_A2S_INFORMATION', this.onUpdatedA2SInformation);
@@ -623,6 +624,31 @@ export default class DBLog extends BasePlugin {
     this.server.on('PLAYER_WOUNDED', this.onPlayerWounded);
     this.server.on('PLAYER_DIED', this.onPlayerDied);
     this.server.on('PLAYER_REVIVED', this.onPlayerRevived);
+  }
+
+  isOtherLayer(match) {
+    // Compares only layers in the layer list: the class name from the log and the one from the list are the same
+    // for those. A mod layer can be missing from the list, or be listed under another name.
+    const { currentLayer } = this.server;
+    return Boolean(
+      match.layer && currentLayer?.classname && currentLayer.classname !== match.layerClassname
+    );
+  }
+
+  async closeMissedMatch() {
+    // The map changed while SquadJS was not running. The match ended before the current one started. Like at the
+    // first start, events have no match until the next NEW_GAME.
+    const { matchStartTime, currentLayer } = this.server;
+    const endTime = matchStartTime > this.match.startTime ? matchStartTime : new Date();
+    this.verbose(
+      1,
+      `Closing match ${this.match.id} on ${this.match.layerClassname}: the server is now on ${currentLayer.classname}.`
+    );
+    await this.models.Match.update(
+      { endTime },
+      { where: { server: this.options.overrideServerID || this.server.id, endTime: null } }
+    );
+    this.match = null;
   }
 
   async unmount() {

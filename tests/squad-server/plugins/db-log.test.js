@@ -258,3 +258,54 @@ describe('migration from SteamUsers to Players', () => {
     assert.deepEqual(await steamIDs(plugin), []);
   });
 });
+
+describe('open match at startup', () => {
+  const layer = { classname: 'Narva_AAS_v1', name: 'Narva AAS v1', map: { name: 'Narva' } };
+  const otherLayer = { classname: 'Gorodok_RAAS_v1', name: 'Gorodok RAAS v1' };
+  const later = new Date('2026-10-01T14:00:00Z');
+
+  // Starts a match, then restarts the plugin while the server has the given layer.
+  async function restart(matchLayer, currentLayer, matchStartTime) {
+    const plugin = await startPlugin();
+    await send('NEW_GAME', { ...newGame, layer: matchLayer });
+    await plugin.unmount();
+    Object.assign(server, { currentLayer, matchStartTime });
+    return startPlugin();
+  }
+
+  test('continues when the server is still on the same layer', async () => {
+    const plugin = await restart(layer, layer, later);
+    await send('TICK_RATE');
+    assert.equal((await plugin.models.TickRate.findOne()).match, 1);
+    assert.equal((await plugin.models.Match.findOne()).endTime, null);
+  });
+
+  test('ends when the server is on another layer', async () => {
+    const plugin = await restart(layer, otherLayer, later);
+    await send('TICK_RATE');
+    assert.equal((await plugin.models.TickRate.findOne()).match, null);
+    assert.deepEqual((await plugin.models.Match.findOne()).endTime, later);
+  });
+
+  for (const [name, matchStartTime] of [
+    ['unknown', undefined],
+    ['not a valid date', new Date(NaN)],
+    ['before the open match', new Date(0)]
+  ])
+    test(`ends now when the start time of the current match is ${name}`, async () => {
+      const start = Date.now();
+      const plugin = await restart(layer, otherLayer, matchStartTime);
+      const { endTime } = await plugin.models.Match.findOne();
+      assert.ok(endTime >= start && endTime <= Date.now());
+    });
+
+  for (const [name, matchLayer, currentLayer] of [
+    ['the current layer is unknown', layer, null],
+    ['the layer of the match is not in the layer list', null, otherLayer]
+  ])
+    test(`continues when ${name}`, async () => {
+      const plugin = await restart(matchLayer, currentLayer, later);
+      assert.equal(plugin.match.id, 1);
+      assert.equal((await plugin.models.Match.findOne()).endTime, null);
+    });
+});
