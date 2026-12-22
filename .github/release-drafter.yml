@@ -1,15 +1,4 @@
-# General options
-version-resolver:
-  major:
-    labels:
-      - 'major'
-  minor:
-    labels:
-      - 'minor'
-  patch:
-    labels:
-      - 'patch'
-  default: patch
+# Release Drafter (v7) configuration, used by .github/workflows/release-drafter.yml.
 
 # Release options
 name-template: 'SquadJS v$RESOLVED_VERSION Release'
@@ -23,18 +12,49 @@ template: |
   $CONTRIBUTORS
 
 category-template: '### $TITLE'
+# exclusive: a PR is listed only in the first section it matches.
 categories:
   - title: '🚀 Core Features'
-    labels:
-      - 'core feature request'
+    exclusive: true
+    when:
+      label: 'core feature request'
   - title: '🐛 Core Bug Fixes'
-    labels:
-      - 'core bug'
+    exclusive: true
+    when:
+      label: 'core bug'
   - title: '🚀 Plugin Features'
-    labels:
-      - 'plugin feature request'
+    exclusive: true
+    when:
+      label: 'plugin feature request'
   - title: '🐛 Plugin Bug Fixes'
-    labels:
-      - 'plugin bug'
+    exclusive: true
+    when:
+      label: 'plugin bug'
   - title: '🧰 Maintenance'
-    label: 'chore'
+    when:
+      - label: 'chore'
+      - conventional:
+          types: ['chore', 'docs', 'ci', 'build', 'refactor', 'test', 'style', 'revert']
+
+  # Version resolution: the highest match across the release wins. The PR title
+  # decides it (Conventional Commits, enforced by .github/workflows/pr-title.yml);
+  # a maintainer can raise it by adding a major/minor/patch label.
+  # Without any match, a release is a patch release.
+  - type: 'version-resolver'
+    semver-increment: 'major'
+    when:
+      - conventional:
+          breaking: true
+      - label: 'major'
+  - type: 'version-resolver'
+    semver-increment: 'minor'
+    when:
+      - conventional:
+          type: 'feat'
+      - label: 'minor'
+  - type: 'version-resolver'
+    semver-increment: 'patch'
+    when:
+      label: 'patch'
+  - type: 'version-resolver'
+    semver-increment: 'patch'

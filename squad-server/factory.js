@@ -96,6 +96,11 @@ export default class SquadServerFactory {
       server.plugins.push(plugin);
     }
 
+    // Each plugin adds its own listeners to the server, so more than 10 plugins on one event (for example
+    // NEW_GAME) exceed the default limit and Node prints MaxListenersExceededWarning. The limit grows with the
+    // number of plugins, so a plugin that adds a listener again and again still triggers the warning.
+    server.setMaxListeners(10 + 2 * server.plugins.length);
+
     return server;
   }
 
@@ -186,9 +191,7 @@ export default class SquadServerFactory {
     const templateString = fs.readFileSync(templatePath, 'utf8');
     const template = SquadServerFactory.parseConfig(templateString);
 
-    const pluginKeys = Object.keys(plugins).sort((a, b) =>
-      a.name < b.name ? -1 : a.name > b.name ? 1 : 0
-    );
+    const pluginKeys = Object.keys(plugins).sort();
 
     for (const pluginKey of pluginKeys) {
       const Plugin = plugins[pluginKey];
@@ -215,9 +218,7 @@ export default class SquadServerFactory {
   static async buildReadmeFile() {
     const plugins = await Plugins.getPlugins();
 
-    const pluginKeys = Object.keys(plugins).sort((a, b) =>
-      a.name < b.name ? -1 : a.name > b.name ? 1 : 0
-    );
+    const pluginKeys = Object.keys(plugins).sort();
 
     const pluginInfo = [];
 
