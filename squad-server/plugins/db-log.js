@@ -836,7 +836,7 @@ export default class DBLog extends BasePlugin {
         column.endsWith('EosID')
       );
       const findMissing = async () => {
-        const existingColumns = await queryInterface.describeTable(table);
+        const existingColumns = await this.describeTable(table);
         const indexedColumns = (await queryInterface.showIndex(table))
           .filter((index) => index.fields.length === 1)
           .map((index) => index.fields[0].attribute);
@@ -927,12 +927,25 @@ export default class DBLog extends BasePlugin {
     }
 
     try {
-      await queryInterface.describeTable(table);
+      await this.describeTable(table);
       return table;
     } catch (error) {
       // Sequelize has no error class or code for a missing table.
       if (error.message.startsWith('No description found')) return null;
       throw error;
+    }
+  }
+
+  async describeTable(table) {
+    const queryInterface = this.options.database.getQueryInterface();
+    try {
+      return await queryInterface.describeTable(table);
+    } catch (error) {
+      // On SQLite, Sequelize reads the columns before the indexes, and fails with a TypeError when another instance
+      // adds a column and its index in between. Every instance adds all columns before the first index, so the
+      // second time the columns are complete.
+      if (!(error instanceof TypeError)) throw error;
+      return queryInterface.describeTable(table);
     }
   }
 

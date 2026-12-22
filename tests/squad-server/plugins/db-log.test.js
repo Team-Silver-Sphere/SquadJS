@@ -638,12 +638,42 @@ describe('EOS ID columns of an existing database', () => {
     await plugin.addEosIDColumns();
   });
 
+  for (const [name, call] of [
+    ['looks for the table', 1],
+    ['looks for missing columns', 2]
+  ])
+    test(`are complete when another instance adds them on SQLite while this one ${name}`, async (t) => {
+      let plugin = await startPlugin();
+      await plugin.unmount();
+      await removeColumns(plugin);
+
+      const queryInterface = database.getQueryInterface();
+      const query = database.query.bind(database);
+      let calls = 0;
+      t.mock.method(database, 'query', async (sql, options) => {
+        const result = await query(sql, options);
+        // Sequelize has read the columns, and reads the indexes next.
+        if (/PRAGMA TABLE_INFO.*DBLog_Wounds/.test(sql) && ++calls === call) {
+          for (const column of columns.Wound)
+            await queryInterface.addColumn('DBLog_Wounds', column, Sequelize.DataTypes.STRING);
+          for (const column of columns.Wound)
+            await queryInterface.addIndex('DBLog_Wounds', [column]);
+        }
+        return result;
+      });
+      plugin = await startPlugin();
+      assert.ok(calls > call);
+      await send('PLAYER_WOUNDED');
+      assert.equal((await plugin.models.Wound.findOne()).victimEosID, EOS_2);
+    });
+
   test('stop the start when the table can not be read', async (t) => {
     const plugin = await startPlugin();
-    t.mock.method(database, 'query', async () => {
+    const query = t.mock.method(database, 'query', async () => {
       throw new Error('server has gone away');
     });
     await assert.rejects(plugin.addEosIDColumns(), /server has gone away/);
+    assert.equal(query.mock.callCount(), 1);
   });
 
   test('stop the start when another query locks the table', async (t) => {
