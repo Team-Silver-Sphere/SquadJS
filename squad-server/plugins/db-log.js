@@ -9,6 +9,7 @@ const MIGRATION_LOCK_ATTEMPTS = 6;
 const MIGRATION_DIALECTS = ['mysql', 'mariadb', 'postgres', 'sqlite'];
 const MIGRATION_BATCH_SIZE = 1000;
 const PLAYER_SAVE_ATTEMPTS = 5;
+const SYNC_ATTEMPTS = 10;
 
 export default class DBLog extends BasePlugin {
   static get description() {
@@ -609,11 +610,11 @@ export default class DBLog extends BasePlugin {
   }
 
   async prepareToMount() {
-    await this.models.Server.sync();
-    await this.models.Match.sync();
-    await this.models.TickRate.sync();
-    await this.models.PlayerCount.sync();
-    await this.models.SteamUser.sync();
+    await this.syncTable(this.models.Server);
+    await this.syncTable(this.models.Match);
+    await this.syncTable(this.models.TickRate);
+    await this.syncTable(this.models.PlayerCount);
+    await this.syncTable(this.models.SteamUser);
     await this.syncTable(this.models.Player);
     await this.addEosIDColumns();
     await this.syncTable(this.models.Wound);
@@ -622,16 +623,24 @@ export default class DBLog extends BasePlugin {
   }
 
   async syncTable(model) {
-    try {
-      await model.sync();
-    } catch (error) {
-      // sync() adds missing indexes to an existing table, which the database user may not have the right to do. Rows
-      // can be saved without the indexes, but not without the table.
-      if (!this.isPermissionError(error) || error.sql?.startsWith('CREATE TABLE')) throw error;
-      this.verbose(
-        1,
-        `Unable to add indexes to ${model.tableName}: ${error.message}. Continuing without them.`
-      );
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await model.sync();
+        return;
+      } catch (error) {
+        // sync() looks for a missing table or index before it creates it. Another instance that starts at the same
+        // time can create it in between, and then the next attempt finds it.
+        if (this.isDuplicateError(error) && attempt < SYNC_ATTEMPTS) continue;
+
+        // sync() adds missing indexes to an existing table, which the database user may not have the right to do. Rows
+        // can be saved without the indexes, but not without the table.
+        if (!this.isPermissionError(error) || error.sql?.startsWith('CREATE TABLE')) throw error;
+        this.verbose(
+          1,
+          `Unable to add indexes to ${model.tableName}: ${error.message}. Continuing without them.`
+        );
+        return;
+      }
     }
   }
 
@@ -1027,6 +1036,16 @@ export default class DBLog extends BasePlugin {
     // ER_LOCK_DEADLOCK on MySQL and MariaDB, deadlock_detected (40P01) on Postgres.
     const code = error.parent && error.parent.code;
     return code === 'ER_LOCK_DEADLOCK' || code === '40P01';
+  }
+
+  isDuplicateError(error) {
+    // Postgres has duplicate_table (42P07, also for an index), duplicate_object (42710) or a unique_violation (23505)
+    // in a system table. SQLite has only the message.
+    const { code, message } = error.parent || error;
+    return (
+      ['ER_DUP_KEYNAME', 'ER_TABLE_EXISTS_ERROR', '42P07', '42710', '23505'].includes(code) ||
+      message.endsWith(' already exists')
+    );
   }
 
   isPermissionError(error) {

@@ -800,6 +800,44 @@ describe('migration steps', () => {
     assert.equal(step.mock.callCount(), 1);
   });
 
+  for (const code of ['ER_DUP_KEYNAME', 'ER_TABLE_EXISTS_ERROR', '42P07', '42710', '23505'])
+    test(`a table is synced again after ${code}`, async (t) => {
+      const sync = t.mock.method(plugin.models.Wound, 'sync', async () => {
+        if (sync.mock.callCount() === 0) throw databaseError(code);
+      });
+      await plugin.syncTable(plugin.models.Wound);
+      assert.equal(sync.mock.callCount(), 2);
+    });
+
+  test('a table is not synced more than 10 times', async (t) => {
+    const sync = t.mock.method(plugin.models.Wound, 'sync', async () => {
+      throw databaseError('ER_DUP_KEYNAME');
+    });
+    await assert.rejects(plugin.syncTable(plugin.models.Wound), /failed with ER_DUP_KEYNAME/);
+    assert.equal(sync.mock.callCount(), 10);
+  });
+
+  test('a table is not synced again after another error', async (t) => {
+    const sync = t.mock.method(plugin.models.Wound, 'sync', async () => {
+      throw databaseError('ER_PARSE_ERROR');
+    });
+    await assert.rejects(plugin.syncTable(plugin.models.Wound), /failed with ER_PARSE_ERROR/);
+    assert.equal(sync.mock.callCount(), 1);
+  });
+
+  test('a new database gets every index when another instance is always faster', async (t) => {
+    const queryInterface = database.getQueryInterface();
+    await queryInterface.dropAllTables();
+    const addIndex = queryInterface.addIndex.bind(queryInterface);
+    t.mock.method(queryInterface, 'addIndex', async (...args) => {
+      await addIndex(...args); // the other instance
+      return addIndex(...args);
+    });
+    await startPlugin();
+    const indexes = await queryInterface.showIndex('DBLog_Revives');
+    assert.equal(indexes.length, 6);
+  });
+
   // The queries that limit the wait for a lock, on a stubbed connection.
   for (const [dialect, expected] of [
     ['postgres', ["SET LOCAL lock_timeout = '5s'", 'step']],
