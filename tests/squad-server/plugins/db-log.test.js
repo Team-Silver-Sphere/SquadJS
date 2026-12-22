@@ -226,20 +226,23 @@ describe('migration from SteamUsers to Players', () => {
       .join(', ') +
     ')';
 
-  // A table of a custom plugin that extends DBLog.
-  class CustomDBLog extends DBLog {
-    constructor(...args) {
-      super(...args);
-      this.createModel('PlayerTime', { seconds: { type: Sequelize.DataTypes.INTEGER } });
-      this.models.Player.hasMany(this.models.PlayerTime, {
-        sourceKey: 'steamID',
-        foreignKey: { name: 'player' }
-      });
-    }
-  }
-  const playerTimeTable =
-    'CREATE TABLE `DBLog_PlayerTimes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `seconds` INTEGER, ' +
-    '`player` VARCHAR(255) REFERENCES `DBLog_SteamUsers` (`steamID`))';
+  // A custom plugin that extends DBLog and has a table of its own. Plugins for old versions link it to SteamUser.
+  const createCustomDBLog = (userModel) =>
+    class CustomDBLog extends DBLog {
+      constructor(...args) {
+        super(...args);
+        this.createModel('PlayerTime', { seconds: { type: Sequelize.DataTypes.INTEGER } });
+        this.models[userModel].hasMany(this.models.PlayerTime, {
+          sourceKey: 'steamID',
+          foreignKey: { name: 'player' }
+        });
+      }
+
+      async prepareToMount() {
+        await super.prepareToMount();
+        await this.models.PlayerTime.sync();
+      }
+    };
 
   async function createOldTables() {
     for (const sql of [
@@ -275,6 +278,7 @@ describe('migration from SteamUsers to Players', () => {
     assert.equal(await plugin.models.Revive.count(), 1);
     assert.equal(await plugin.models.SteamUser.count(), 2);
     assert.equal((await database.query('PRAGMA integrity_check'))[0][0].integrity_check, 'ok');
+    assert.equal((await database.query('PRAGMA writable_schema'))[0][0].writable_schema, 0);
   });
 
   test('keeps a player that is already in Players', async () => {
@@ -295,12 +299,31 @@ describe('migration from SteamUsers to Players', () => {
     assert.deepEqual(await wounds(plugin), [[STEAM_1, STEAM_3]]);
   });
 
-  test('changes the foreign keys of the tables of custom plugins', async () => {
-    await database.query(playerTimeTable);
-    const plugin = await startPlugin(CustomDBLog);
+  test('removes the foreign keys of the tables of custom plugins', async () => {
+    await (await startPlugin(createCustomDBLog('SteamUser'))).unmount();
+    const plugin = await startPlugin(createCustomDBLog('Player'));
     await send('PLAYER_CONNECTED', { player: player2, ip: IP_1 });
     await plugin.models.PlayerTime.create({ player: STEAM_2, seconds: 60 });
     assert.equal(await plugin.models.PlayerTime.count(), 1);
+  });
+
+  test('custom plugins that still use SteamUsers can save rows', async () => {
+    for (const [index, steamID] of ['new1', 'new2', 'new3'].entries()) {
+      const plugin = await startPlugin(createCustomDBLog('SteamUser'));
+      await plugin.models.SteamUser.upsert({ steamID });
+      await plugin.models.PlayerTime.create({ player: steamID, seconds: 60 });
+      assert.equal(await plugin.models.PlayerTime.count(), index + 1);
+      await plugin.unmount();
+    }
+  });
+
+  test('versions that know only SteamUsers can save events of new players afterwards', async () => {
+    const plugin = await startPlugin();
+    await plugin.models.SteamUser.create({ steamID: STEAM_2 });
+    await database.query(
+      `INSERT INTO \`DBLog_Wounds\` (\`server\`, \`victim\`) VALUES (1, '${STEAM_2}')`
+    );
+    assert.equal(await plugin.models.Wound.count(), 2);
   });
 
   test('does not copy a player again who was deleted after the migration', async () => {
@@ -353,16 +376,22 @@ describe('migration from SteamUsers to Players', () => {
       assert.equal(await plugin.dropAllForeignKeys(), 7);
     }));
 
-  // Replaces a method of the Player model for the first migration, and returns the messages it logged.
-  async function migrateWith(t, method, implementation) {
-    const plugin = new DBLog(server, { database: 'sqlite' }, { sqlite: database });
+  // Runs the migration of a plugin that was changed for it, and returns the messages it logged.
+  async function migrate(t, change, Plugin = DBLog) {
+    const plugin = new Plugin(server, { database: 'sqlite' }, { sqlite: database });
     await plugin.prepareToMount();
     const verbose = t.mock.method(plugin, 'verbose', () => {});
-    const original = plugin.models.Player[method].bind(plugin.models.Player);
-    t.mock.method(plugin.models.Player, method, (...args) => implementation(original, ...args));
+    await change(plugin);
     await plugin.migrateSteamUsersIntoPlayers();
     return { plugin, messages: verbose.mock.calls.map((call) => call.arguments[1]) };
   }
+
+  // Replaces a method of the Player model.
+  const migrateWith = (t, method, implementation) =>
+    migrate(t, ({ models: { Player } }) => {
+      const original = Player[method].bind(Player);
+      t.mock.method(Player, method, (...args) => implementation(original, ...args));
+    });
 
   test('reports users that the database did not copy', async (t) => {
     // MySQL and MariaDB ignore more errors than duplicates.
@@ -392,6 +421,43 @@ describe('migration from SteamUsers to Players', () => {
     );
     assert.deepEqual(missing, []);
     assert.equal(await plugin.models.Player.count(), 2502);
+  });
+
+  // The table of a custom plugin with the foreign key at the end, not at the column.
+  const createPlayerTimes = async (foreignKey) => {
+    const sql =
+      'CREATE TABLE `DBLog_PlayerTimes` (`id` INTEGER PRIMARY KEY, `seconds` INTEGER, ' +
+      `\`player\` VARCHAR(255), ${foreignKey})`;
+    await database.query(sql);
+    return sql;
+  };
+  for (const foreignKey of [
+    'CONSTRAINT `player_fk` FOREIGN KEY (`player`) REFERENCES `DBLog_SteamUsers` (`steamID`) ON DELETE CASCADE',
+    'FOREIGN KEY("player") REFERENCES "DBLog_SteamUsers"("steamID")'
+  ])
+    test(`removes the ${foreignKey}`, async () => {
+      await createPlayerTimes(foreignKey);
+      const plugin = await startPlugin(createCustomDBLog('Player'));
+      await plugin.models.PlayerTime.create({ player: STEAM_2, seconds: 60 });
+      assert.equal(await plugin.models.PlayerTime.count(), 1);
+    });
+
+  test('copies the users when a foreign key has an unknown format', async (t) => {
+    const table = await createPlayerTimes(
+      'FOREIGN KEY ([player]) REFERENCES [DBLog_SteamUsers] ([steamID])'
+    );
+    const { plugin, messages } = await migrate(t, () => {}, createCustomDBLog('SteamUser'));
+    assert.equal(messages.length, 1);
+    assert.match(
+      messages[0],
+      /^Unable to migrate .*the foreign keys of DBLog_PlayerTimes have an unknown format/
+    );
+    assert.deepEqual(await steamIDs(plugin), [STEAM_1, STEAM_3]);
+    const [[{ sql }]] = await database.query(
+      "SELECT sql FROM sqlite_master WHERE name = 'DBLog_PlayerTimes'"
+    );
+    assert.equal(sql, table);
+    assert.equal((await database.query('PRAGMA writable_schema'))[0][0].writable_schema, 0);
   });
 
   test('keeps a player who is saved while the users are copied', async (t) => {

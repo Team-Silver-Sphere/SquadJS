@@ -1069,15 +1069,15 @@ export default class DBLog extends BasePlugin {
       }
 
       const copiedUsers = await this.copySteamUsersIntoPlayers();
-      const changedForeignKeys = await this.dropAllForeignKeys();
+      const removedForeignKeys = await this.dropAllForeignKeys();
       if (copiedUsers !== null) await this.models.SteamUserMigration.create();
 
       this.verbose(
         1,
-        copiedUsers || changedForeignKeys
+        copiedUsers || removedForeignKeys
           ? `Migration from SteamUsers to Players successful: copied ${
               copiedUsers || 0
-            } users and changed ${changedForeignKeys} foreign keys.`
+            } users and removed ${removedForeignKeys} foreign keys.`
           : 'Skipping migration from SteamUsers to Players: there is nothing to migrate.'
       );
     } catch (error) {
@@ -1154,9 +1154,7 @@ export default class DBLog extends BasePlugin {
       if (foreignKeys.length === 0) continue;
 
       if (this.options.database.getDialect() === 'sqlite') {
-        await this.moveSQLiteForeignKeys(tableName);
-        if ((await this.findSteamUserForeignKeys(model)).length > 0)
-          throw new Error(`the foreign keys of ${tableName} have an unknown format`);
+        await this.dropSQLiteForeignKeys(model);
       } else {
         for (const { constraintName } of foreignKeys)
           await this.runMigrationStep(
@@ -1175,7 +1173,7 @@ export default class DBLog extends BasePlugin {
     return dropped;
   }
 
-  async findSteamUserForeignKeys(model) {
+  async findSteamUserForeignKeys(model, options) {
     const database = this.options.database;
     const queryInterface = database.getQueryInterface();
     const { SteamUser } = this.models;
@@ -1194,19 +1192,27 @@ export default class DBLog extends BasePlugin {
       );
     }
 
-    const foreignKeys = await queryInterface.getForeignKeyReferencesForTable(model.getTableName());
+    const foreignKeys = await queryInterface.getForeignKeyReferencesForTable(
+      model.getTableName(),
+      options
+    );
     return foreignKeys.filter(
       (key) => key.referencedTableName.toLowerCase() === SteamUser.tableName.toLowerCase()
     );
   }
 
-  async moveSQLiteForeignKeys(tableName) {
-    // SQLite can't drop a foreign key. Changing the table definition is the documented way to do it without
-    // copying the table (https://sqlite.org/lang_altertable.html#otheralter). The keys point to Players
-    // afterwards, like in a new database.
+  async dropSQLiteForeignKeys(model) {
+    // SQLite has no statement for this. Changing the table definition is the documented way to do it without
+    // copying the table (https://sqlite.org/lang_altertable.html#otheralter).
     const database = this.options.database;
-    const steamUsersTable = this.models.SteamUser.getTableName();
-    const playersTable = this.models.Player.getTableName();
+    const { tableName } = model;
+    // The foreign key of a column, as Sequelize writes it, or of the table, as other tools write it.
+    const foreignKey = new RegExp(
+      '(,\\s*(CONSTRAINT \\S+ )?FOREIGN KEY ?\\([^)]*\\))? REFERENCES ' +
+        `[\`"]${this.models.SteamUser.tableName}[\`"] ?\\([^)]*\\)` +
+        '( ON (DELETE|UPDATE) (CASCADE|RESTRICT|SET NULL|SET DEFAULT|NO ACTION))*',
+      'g'
+    );
 
     // EXCLUSIVE waits for other programs that read the file before it starts. With IMMEDIATE the commit waits, and
     // when that fails, Sequelize leaves the transaction and its lock open.
@@ -1215,20 +1221,26 @@ export default class DBLog extends BasePlugin {
         transaction,
         type: QueryTypes.SELECT
       });
+      const [table] = await database.query(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = :tableName",
+        { replacements: { tableName }, transaction, type: QueryTypes.SELECT }
+      );
       await database.query('PRAGMA writable_schema = ON', { transaction });
       try {
         await database.query(
-          `UPDATE sqlite_master SET sql = replace(sql, 'REFERENCES \`${steamUsersTable}\`', ` +
-            `'REFERENCES \`${playersTable}\`') WHERE type = 'table' AND name = '${tableName}'`,
-          { transaction }
+          "UPDATE sqlite_master SET sql = :sql WHERE type = 'table' AND name = :tableName",
+          { replacements: { sql: table.sql.replace(foreignKey, ''), tableName }, transaction }
         );
-        // Makes other connections read the new definition.
+        // Makes every connection read the new definition.
         await database.query(`PRAGMA schema_version = ${version.schema_version + 1}`, {
           transaction
         });
       } finally {
         await database.query('PRAGMA writable_schema = OFF', { transaction });
       }
+      // Reads the new definition before the commit. An error here keeps the old one.
+      if ((await this.findSteamUserForeignKeys(model, { transaction })).length > 0)
+        throw new Error(`the foreign keys of ${tableName} have an unknown format`);
     });
   }
 }
