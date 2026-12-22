@@ -23,13 +23,23 @@ function connectToMySQL(driver, config) {
     typeCast: config.typeCast !== false && replaceConversion(config.typeCast, readJSONAsText)
   });
 
+  // mysql2 2 sent every number in a bind parameter as DOUBLE and buffers as text. Version 3 sends whole numbers
+  // as integers if the server expects them. MySQL 8 then returns other results: COUNT(*) / $1 is '2.0000' instead
+  // of 2, and subtracting $1 from an unsigned column fails below zero. JSON columns do not accept its buffers.
+  const { DOUBLE, VAR_STRING } = driver.TypedParameter;
+  const toParameter = (value) => {
+    if (typeof value === 'number') return DOUBLE(value);
+    return Buffer.isBuffer(value) ? VAR_STRING(value) : value;
+  };
+
   // Queries with bind parameters return DATE columns as dates, all others as text (2026-12-31).
   // mysql2 3 uses the conversion of Sequelize for both, which would turn these dates into text, too.
   const execute = connection.execute.bind(connection);
-  connection.execute = (query, ...args) =>
+  connection.execute = (query, values, ...callback) =>
     execute(
       { typeCast: readJSONAsText, ...(typeof query === 'string' ? { sql: query } : query) },
-      ...args
+      Array.isArray(values) ? values.map(toParameter) : values,
+      ...callback
     );
   return connection;
 }
@@ -39,7 +49,7 @@ function connectToMySQL(driver, config) {
 // and of the dates in its models.
 async function connectToMariaDB(driver, config, { keepDefaultTimezone }) {
   const { DATE } = DataTypes.mariadb;
-  const { bigNumberStrings, dateStrings, supportBigInt, typeCast } = config;
+  const { bigNumberStrings, dateStrings, skipSetTimezone, supportBigInt, typeCast } = config;
   // The time zone from Sequelize, unless the config has one for the driver. Besides names, that can be "local"
   // or "auto", the time zone of the server, which only worked if it was UTC.
   const hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -64,13 +74,18 @@ async function connectToMariaDB(driver, config, { keepDefaultTimezone }) {
     // The defaults of version 2, unless the config sets these options.
     bitOneIsBoolean: false, // BIT(1) columns are buffers, like other BIT columns
     charsetNumber: 224, // utf8mb4_unicode_ci instead of the default collation of the server
+    // Both versions wait 1 second by default. Version 2 only for the connection, but version 3 for the whole
+    // login, which takes longer if the server is slow or far away. The MySQL driver also waits 10 seconds.
+    connectTimeout: 10000,
     ...config,
     typeCast: replaceConversion(typeCast, readValue),
     // Sequelize sets the time zone itself, unless "keepDefaultTimezone" is set. Version 3 would do it, too,
-    // but does not connect with names such as Etc/GMT0 or those that the server does not know.
-    timezone: keepDefaultTimezone && timezone !== hostZone ? timezone : 'local',
-    // Integers are numbers, and text only when they are too big to be exact. With "bigNumberStrings" in a
-    // config, version 3 would return all of them as text. Only version 2 knows "supportBigInt".
+    // but does not connect with names such as Etc/GMT0 or those that the server does not know. Only version 2
+    // knows "skipSetTimezone".
+    timezone: keepDefaultTimezone && !skipSetTimezone && timezone !== hostZone ? timezone : 'local',
+    // Integers are numbers, and text if they are too big to be exact, for which version 2 had an object. With
+    // "bigNumberStrings" in a config, version 3 would return all of them as text. Only version 2 knows
+    // "supportBigInt".
     bigNumberStrings: false,
     supportBigNumbers: !supportBigInt
   });
@@ -80,8 +95,8 @@ async function connectToMariaDB(driver, config, { keepDefaultTimezone }) {
 }
 
 /**
- * Newer versions of the MySQL and MariaDB drivers return or store some values differently. Custom plugins
- * use the connector directly, so this keeps the results that they were written for.
+ * Newer versions of the MySQL and MariaDB drivers send, return or store some values differently. Custom
+ * plugins use the connector directly, so this keeps the results that they were written for.
  */
 export default function keepQueryResults(connector) {
   const connect = { mysql: connectToMySQL, mariadb: connectToMariaDB }[connector.getDialect()];

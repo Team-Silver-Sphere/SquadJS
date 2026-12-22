@@ -80,6 +80,22 @@ describe('database connector for MySQL', () => {
       { day: new Date('2026-12-31T00:00:00Z') }
     ]);
   });
+
+  test('returns buffers with "typeCast": false', async () => {
+    const result = { columns: { name: { type: TYPE.VAR_STRING } }, rows: [['é']] };
+    const server = await startServer({ results: { 'SELECT name FROM p': result } });
+    const connector = await connect('mysql', server, { dialectOptions: { typeCast: false } });
+    assert.deepEqual(await select(connector, 'SELECT name FROM p'), [{ name: Buffer.from('é') }]);
+  });
+
+  // MySQL 8 returns other results for calculations with integers, for example the text 2.0000 instead of the
+  // number 2, and does not store other buffers in JSON columns.
+  test('sends numbers in bind parameters as DOUBLE and buffers as text', async () => {
+    const server = await startServer({});
+    const connector = await connect('mysql', server);
+    await connector.query('SET @a = $1, @b = $2, @c = $3', { bind: [2, 2.5, Buffer.from('{}')] });
+    assert.deepEqual(server.parameterTypes, [TYPE.DOUBLE, TYPE.DOUBLE, TYPE.VAR_STRING]);
+  });
 });
 
 describe('database connector for MariaDB', () => {
@@ -136,11 +152,26 @@ describe('database connector for MariaDB', () => {
     assert.equal(server.statements.at(-1), "SET @a = '2026-07-01 17:00:00.250'");
   });
 
+  // The driver waits only one second by default, and since version 3 for the whole login.
+  test('waits for a slow login', async () => {
+    const server = await startServer({ version: MARIADB, delay: 1200 });
+    // With a version, Sequelize does not open another connection to ask for it.
+    const connector = await connect('mariadb', server, { databaseVersion: '11.8.0' });
+    assert.deepEqual(await select(connector, 'SELECT 1+1 AS result'), [{ result: 2 }]);
+  });
+
   test('sets the time zone of the connection on the server', async () => {
     for (const keepDefaultTimezone of [false, true]) {
       const server = await startServer({ version: MARIADB });
       await connect('mariadb', server, { timezone: '+05:00', keepDefaultTimezone });
       assert.ok(server.statements.some((sql) => /^SET time_zone ?= ?'\+05:00'$/.test(sql)));
+    }
+
+    // It keeps its own if the config says so, or if it would be the one of this computer.
+    for (const dialectOptions of [{ skipSetTimezone: true }, { timezone: 'local' }]) {
+      const server = await startServer({ version: MARIADB });
+      await connect('mariadb', server, { keepDefaultTimezone: true, dialectOptions });
+      assert.ok(!server.statements.some((sql) => sql.includes('time_zone')));
     }
   });
 

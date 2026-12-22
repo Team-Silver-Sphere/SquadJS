@@ -3,8 +3,10 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
 import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 export const TYPE = {
+  DOUBLE: 5,
   TIMESTAMP: 7,
   LONGLONG: 8,
   DATE: 10,
@@ -57,8 +59,10 @@ export default class FakeMySQLServer {
   // password: asked for like by a MySQL 8 server that has just been started, which does not know the login
   //           yet: encrypted with the public key of the server. Without it, every login is accepted.
   // results: { 'SELECT ...': { columns: { name: { type, format } }, rows: [[value, ...]] } }
-  constructor({ version = '8.4.0', password, results = {} }) {
+  // delay: milliseconds until the server answers a new connection.
+  constructor({ version = '8.4.0', password, results = {}, delay = 0 }) {
     this.password = password;
+    this.delay = delay;
     this.isMariaDB = version.includes('MariaDB');
     this.version = version;
     this.results = {
@@ -71,6 +75,7 @@ export default class FakeMySQLServer {
       ...results
     };
     this.statements = [];
+    this.parameterTypes = []; // of the last prepared statement that was executed
     this.connections = new Set();
     this.server = net.createServer((socket) => {
       this.connections.add(socket);
@@ -105,6 +110,7 @@ export default class FakeMySQLServer {
     };
     const fail = (code, message) => send([0xff], int(code, 2), `#HY000${message}`);
 
+    await sleep(this.delay);
     send(...this.greeting());
     // A MariaDB client asks for the JSON marker with a flag at the end of the reserved bytes.
     const hasFormats = Boolean((await receive()).readUInt32LE(28) & 8);
@@ -162,13 +168,20 @@ export default class FakeMySQLServer {
           const count = Object.keys(columns).length;
           prepared.push(text);
           send([0], int(prepared.length, 4), int(count, 2), int(parameters.length, 2), [0, 0, 0]);
-          if (parameters.length) sendColumns(parameters.map(() => ({ type: TYPE.VAR_STRING })));
+          // MySQL 8 tells the client which types it expects, for calculations often integers.
+          if (parameters.length) sendColumns(parameters.map(() => ({ type: TYPE.LONGLONG })));
           if (count) sendColumns(columns);
           break;
         }
-        case 23: // execute
-          sendResult(prepared[packet.readUInt32LE(1) - 1], true);
+        case 23: {
+          // execute, with the types after a header, one bit for each parameter that is NULL and a flag
+          const sql = prepared[packet.readUInt32LE(1) - 1];
+          const count = sql.split('?').length - 1;
+          const start = 11 + ((count + 7) >> 3);
+          this.parameterTypes = Array.from({ length: count }, (_, i) => packet[start + 2 * i]);
+          sendResult(sql, true);
           break;
+        }
         case 25: // close a prepared statement, has no answer
           break;
         default:
