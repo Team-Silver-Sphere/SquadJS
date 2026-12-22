@@ -38,6 +38,8 @@ export const lines = {
   // A map plugin has no map folder: the plugin folder is the map.
   newGameMapPlugin:
     '[2026.10.01-12.00.00:000][123]LogWorld: Bringing World /Harju/Maps/Gameplay_Layers/Harju_AAS_v3.Harju_AAS_v3 up for play (max tick rate 50) at 2026.10.01-14.00.00',
+  newGameMapPluginLayers:
+    '[2026.12.22-15.45.50:006][770]LogWorld: Bringing World /OskilRiver/Maps/Layers/OskilRiver_Skirmish_v1.OskilRiver_Skirmish_v1 up for play (max tick rate 50) at 2026.12.22-15.45.50',
 
   newGameTransition:
     '[2026.10.01-12.00.00:000][123]LogWorld: Bringing World /Game/Maps/TransitionMap.TransitionMap up for play (max tick rate 50) at 2026.10.01-14.00.00',
@@ -103,6 +105,7 @@ export const expectedEvent = {
   newGame: 'NEW_GAME',
   newGameMod: 'NEW_GAME',
   newGameMapPlugin: 'NEW_GAME',
+  newGameMapPluginLayers: 'NEW_GAME',
   newGameTransition: null,
   playerConnected: 'PLAYER_CONNECTED',
   playerConnectedModController: 'PLAYER_CONNECTED',
