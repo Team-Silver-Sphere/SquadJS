@@ -26,7 +26,7 @@ const SMB_TYPES = [0xff534d42, 0xfe534d42]; // what statfs reports for SMB 1, an
 //   another program lists the folder. If the game restarts before that, the last lines of the old
 //   log are lost.
 // - Lines that were written after the last check are lost when the log is emptied, and on Windows,
-//   where it is only open while it is read, also when it is moved.
+//   where it is only open while it is read, also when it is moved or deleted.
 // - When a script keeps only the last lines of the log, its first bytes change, so these lines are
 //   read again.
 export default class TailLogReader {
