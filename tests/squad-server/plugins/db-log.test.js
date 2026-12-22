@@ -137,12 +137,28 @@ describe('players', () => {
     assert.deepEqual(await players(), [row]);
   });
 
-  test('a row for each ID of the same player becomes one row', async () => {
+  test('a player with a row for each ID gets both IDs in one of them', async () => {
     await plugin.models.Player.create({ steamID: STEAM_1 });
     await connect(withoutSteamID);
     await wound(player1);
-    assert.deepEqual(await players(), [row]);
+    // The other row stays: a table of a custom plugin can reference its id.
+    assert.deepEqual(await players(), [row, { ...row, eosID: null, steamID: null }]);
   });
+
+  for (const [name, error] of [
+    ['another instance saves the same player first', new Sequelize.UniqueConstraintError({})],
+    ['there is a deadlock with another event', databaseError('ER_LOCK_DEADLOCK')]
+  ])
+    test(`tries again when ${name}`, async (t) => {
+      const { Player } = plugin.models;
+      const upsert = Player.upsert;
+      const mock = t.mock.method(Player, 'upsert', async function (...args) {
+        if (mock.mock.callCount() === 0) throw error;
+        return upsert.apply(this, args);
+      });
+      await connect(player1);
+      assert.deepEqual(await players(), [row]);
+    });
 
   test('a player seen without a Steam ID keeps the saved one', async () => {
     await connect(player1);

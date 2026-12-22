@@ -579,9 +579,9 @@ export default class DBLog extends BasePlugin {
         );
         return;
       } catch (error) {
-        // Another event or another instance can save the same player between these queries.
-        if (!(error instanceof UniqueConstraintError) || attempt === PLAYER_SAVE_ATTEMPTS)
-          throw error;
+        // Another event or another instance can save the same player between or during these queries.
+        const isConflict = error instanceof UniqueConstraintError || this.isDeadlock(error);
+        if (!isConflict || attempt === PLAYER_SAVE_ATTEMPTS) throw error;
       }
     }
   }
@@ -593,16 +593,19 @@ export default class DBLog extends BasePlugin {
     const row = await Player.findOne({ where: { eosID } });
     if (!row || row.steamID === steamID) return;
 
-    if (row.steamID) {
-      // Wounds, deaths and revives reference the Steam ID, so the row stays with its old Steam ID.
-      await Player.update({ eosID: null }, { where: { id: row.id } });
-    } else if (await Player.count({ where: { steamID } })) {
-      // The player has two rows, one for each ID. Nothing references the row without a Steam ID.
+    // The condition on the Steam ID leaves the row alone when another event changed it in the meantime.
+    const where = { id: row.id, steamID: row.steamID };
+    if (!row.steamID) {
+      if (!(await Player.count({ where: { steamID } }))) {
+        await Player.update({ steamID }, { where });
+        return;
+      }
+      // The player has two rows, one for each ID.
       await Player.update({ lastIP: row.lastIP }, { where: { steamID, lastIP: null } });
-      await Player.destroy({ where: { id: row.id, steamID: null } });
-    } else {
-      await Player.update({ steamID }, { where: { id: row.id, steamID: null } });
     }
+    // The row stays without its EOS ID, because other tables can reference it. Wounds, deaths and revives
+    // reference the Steam ID, and tables of custom plugins can reference the id.
+    await Player.update({ eosID: null }, { where });
   }
 
   async prepareToMount() {
