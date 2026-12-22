@@ -3,7 +3,7 @@ import { beforeEach, describe, test } from 'node:test';
 
 import { createLogParser, parseLines } from '../helpers/log-parser.js';
 import { lines, expectedEvent } from '../fixtures/log-lines.js';
-import { EOS_1, EOS_2, STEAM_1, STEAM_2, IP_1 } from '../fixtures/ids.js';
+import { EOS_1, EOS_2, EOS_3, STEAM_1, STEAM_2, IP_1 } from '../fixtures/ids.js';
 
 let parser;
 beforeEach(async () => {
@@ -363,6 +363,32 @@ describe('damage, wounds and deaths', () => {
     assert.equal(died.attackerSteamID, STEAM_1);
     assert.equal(died.woundTime.toISOString(), '2024-08-03T15:19:14.524Z');
     assert.equal(died.time.toISOString(), '2024-08-03T15:19:14.524Z');
+  });
+
+  test("PLAYER_REVIVED includes the victim's wound, not the last wound of the reviver", async () => {
+    const reviverWounded = lines.playerWounded
+      .replace('TestVictim', 'TestPlayerOne')
+      .replace(EOS_1, EOS_3)
+      .replace('BP_Soldier_RU_Rifleman', 'BP_M67Frag')
+      .replace('15.19.09:101', '15.10.00:000');
+    const events = await parseLines(
+      parser,
+      reviverWounded,
+      lines.playerWounded,
+      lines.playerRevived
+    );
+    const revived = events[2].data;
+    assert.equal(revived.reviverName, 'TestPlayerOne');
+    assert.equal(revived.victimName, 'TestVictim');
+    assert.equal(revived.attackerEOSID, EOS_1);
+    assert.equal(revived.weapon, 'BP_Soldier_RU_Rifleman');
+    assert.equal(revived.woundTime.toISOString(), '2024-08-03T15:19:09.101Z');
+    assert.equal(revived.time.toISOString(), '2026-10-01T12:00:00.000Z');
+  });
+
+  test('PLAYER_REVIVED has no woundTime when the wound line was not read', async () => {
+    const events = await parseLines(parser, lines.playerDamaged, lines.playerRevived);
+    assert.equal(events[1].data.woundTime, undefined);
   });
 
   for (const key of ['playerDamaged', 'playerWounded', 'playerDied']) {
