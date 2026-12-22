@@ -11,7 +11,8 @@ const replaceConversion = (typeCast, convert) =>
     : convert;
 
 // JSON from a MariaDB server is text with a marker. mysql2 2 returned the text, version 3 parses it.
-// MySQL servers have a type of their own for JSON, which both versions parse.
+// MySQL servers have a type of their own for JSON, which both versions parse. Only version 3 returns whole
+// numbers in it as text when they are too big to be exact, such as Steam IDs. Version 2 rounded them.
 function readJSONAsText(field, next) {
   return field.extendedFormat === 'json' ? field.string() : next();
 }

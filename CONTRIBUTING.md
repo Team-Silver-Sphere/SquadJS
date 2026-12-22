@@ -49,7 +49,10 @@ or update a dependency, commit the updated `yarn.lock` with your change. CI fail
 `yarn.lock` doesn't match the `package.json` files.
 
 `resolutions` in the root `package.json` replaces versions with known vulnerabilities that one of
-our dependencies still asks for. Remove an entry when that dependency no longer needs it.
+our dependencies still asks for. Remove an entry when that dependency no longer needs it. Yarn
+ignores these entries when you add a package with `yarn workspace squad-server add` or inside a
+workspace folder, and installs the vulnerable versions again. Run `yarn install --ignore-engines`
+in the root folder afterwards to undo that.
 
 `mysql2` stays on 3.25 on purpose. By default, newer versions no longer ask a MySQL server for its
 public key, so logins to MySQL 8 or newer without TLS would fail after a restart of the database.
