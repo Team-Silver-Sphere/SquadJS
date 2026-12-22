@@ -59,8 +59,9 @@ with `yarn test`. They live in `tests/`, in files ending in `.test.js`:
 - `tests/fixtures/`: Squad log lines and RCON responses the tests use.
 - `tests/helpers/`: a fake RCON server and a log-parser harness.
 
-Tests never touch the network, a real Squad server, a database or Discord. The RCON tests use an
-in-memory fake socket that answers like a Squad server.
+Tests never touch the network, a real Squad server, a database server or Discord. The RCON tests use
+an in-memory fake socket that answers like a Squad server. The `DBLog` tests use SQLite, in memory
+or in a temporary file that they delete.
 
 Tests marked `todo` describe known bugs: they fail today and the runner reports them without
 failing the run. When you fix one of those bugs, remove the `todo` option so the test guards the
