@@ -11,6 +11,8 @@ const __dirname = fileURLToPath(import.meta.url);
 
 // Replaces the password in a list address (ftp://user:password@host/...) with ***, so it is not logged.
 function withoutPassword(source) {
+  // An FTP password can contain unencoded special characters, so everything up to the last @ is hidden.
+  if (/^s?ftp:/.test(source)) return source.replace(/^(\w+:\/\/[^:/@]*):.*@/s, '$1:***@');
   try {
     const url = new URL(source);
     if (url.password) {
@@ -24,8 +26,47 @@ function withoutPassword(source) {
   return source.replace(/^([^:/@\s]+):[^@\s]+@/, '$1:***@');
 }
 
-// SquadJS waits for the admin lists at startup and before it emits NEW_GAME, so a slow remote list
-// must not hold it for long.
+// Splits ftp://<user>:<password>@<host>:<port>/<path>. Special characters in the user and password can
+// be percent-encoded or written as they are. Like in any URL, the first / ends the host part, so a
+// password that contains both / and @ must be percent-encoded.
+function parseFTPSource(source) {
+  const address = source.substring(source.indexOf('://') + '://'.length);
+  const firstSlash = address.indexOf('/');
+  let loginEnd = address.lastIndexOf('@', firstSlash === -1 ? address.length : firstSlash);
+  // No @ before the first /: the / belongs to the password.
+  if (loginEnd === -1) loginEnd = address.lastIndexOf('@');
+
+  const login = address.substring(0, Math.max(loginEnd, 0));
+  const passwordStart = login.indexOf(':');
+  const [user, password] =
+    passwordStart === -1
+      ? [login]
+      : [login.substring(0, passwordStart), login.substring(passwordStart + 1)];
+
+  const hostPath = address.substring(loginEnd + 1);
+  const pathStart = hostPath.indexOf('/');
+  const [host, port = 21] = hostPath
+    .substring(0, pathStart === -1 ? hostPath.length : pathStart)
+    .split(':');
+
+  return {
+    host,
+    port,
+    user: decodeLogin(user),
+    password: password === undefined ? undefined : decodeLogin(password),
+    remoteFilePath: pathStart === -1 ? '/' : hostPath.substring(pathStart)
+  };
+}
+
+function decodeLogin(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value; // a % that is not part of an encoded character
+  }
+}
+
+// SquadJS waits for the admin lists at startup, so a slow remote list must not hold it for long.
 const REMOTE_LIST_TIMEOUT = 10 * 1000;
 
 // Last content that was fetched from each list. When a later fetch fails, this content is used, so
@@ -50,6 +91,8 @@ export default async function fetchAdminLists(adminLists) {
             url: `${list.source}`,
             timeout: REMOTE_LIST_TIMEOUT
           });
+          // axios parses a JSON body, for example an error message sent with status 200, into an object.
+          if (typeof resp.data !== 'string') throw new Error('The response is not an admin list.');
           data = resp.data;
           break;
         }
@@ -66,14 +109,7 @@ export default async function fetchAdminLists(adminLists) {
               `Invalid FTP URI format of ${list.source}. The source must be a FTP URI starting with the protocol. Ex: ftp://username:password@host:21/some/file.txt`
             );
           }
-          const [loginString, hostPathString] = list.source.substring('ftp://'.length).split('@');
-          const [user, password] = loginString.split(':').map((v) => decodeURI(v));
-          const pathStartIndex = hostPathString.indexOf('/');
-          const remoteFilePath =
-            pathStartIndex === -1 ? '/' : hostPathString.substring(pathStartIndex);
-          const [host, port = 21] = hostPathString
-            .substring(0, pathStartIndex === -1 ? hostPathString.length : pathStartIndex)
-            .split(':');
+          const { host, port, user, password, remoteFilePath } = parseFTPSource(list.source);
 
           const buffer = new WritableBuffer();
           const ftpClient = new FTPClient();
