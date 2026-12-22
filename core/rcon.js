@@ -242,7 +242,7 @@ export default class Rcon extends EventEmitter {
 
     if (this.autoReconnect) {
       Logger.verbose('RCON', 1, `Sleeping ${this.autoReconnectDelay}ms before reconnecting.`);
-      setTimeout(this.reconnect, this.autoReconnectDelay);
+      this.autoReconnectTimeout = setTimeout(this.reconnect, this.autoReconnectDelay);
     }
   }
 
@@ -314,6 +314,18 @@ export default class Rcon extends EventEmitter {
     return new Promise((resolve, reject) => {
       Logger.verbose('RCON', 1, `Disconnecting from: ${this.host}:${this.port}`);
 
+      // prevent any auto reconnection happening
+      this.autoReconnect = false;
+      // clear the timeout just in case the socket closed and then we DCed
+      clearTimeout(this.autoReconnectTimeout);
+
+      // A socket that is already closed (for example while a reconnect was pending) emits no further close event.
+      if (this.client.destroyed) {
+        Logger.verbose('RCON', 1, `Disconnected from: ${this.host}:${this.port}`);
+        resolve();
+        return;
+      }
+
       const onClose = () => {
         this.client.removeListener('error', onError);
 
@@ -333,17 +345,19 @@ export default class Rcon extends EventEmitter {
       this.client.once('close', onClose);
       this.client.once('error', onError);
 
-      // prevent any auto reconnection happening
-      this.autoReconnect = false;
-      // clear the timeout just in case the socket closed and then we DCed
-      clearTimeout(this.autoReconnectTimeout);
-
       this.client.end();
     });
   }
 
   execute(command) {
-    return this.write(SERVERDATA_EXECCOMMAND, command);
+    const promise = this.write(SERVERDATA_EXECCOMMAND, command);
+    // Many plugins send commands without waiting for the result. When such a command fails (for example because
+    // the connection closed), its rejection has no handler, and an unhandled rejection ends the Node process.
+    // This handler logs the failure and marks the promise as handled. Callers that await it still get the error.
+    promise.catch((err) =>
+      Logger.verbose('RCON', 1, `Command "${command}" failed: ${err.message}`)
+    );
+    return promise;
   }
 
   write(type, body) {
@@ -478,15 +492,15 @@ export default class Rcon extends EventEmitter {
     return util.inspect(decodedPacket, { breakLength: Infinity });
   }
 
-  async warn(anyID, message) {
-    await this.execute(`AdminWarn "${anyID}" ${message}`);
+  warn(anyID, message) {
+    return this.execute(`AdminWarn "${anyID}" ${message}`);
   }
 
-  async kick(anyID, reason) {
-    await this.execute(`AdminKick "${anyID}" ${reason}`);
+  kick(anyID, reason) {
+    return this.execute(`AdminKick "${anyID}" ${reason}`);
   }
 
-  async forceTeamChange(anyID) {
-    await this.execute(`AdminForceTeamChange "${anyID}"`);
+  forceTeamChange(anyID) {
+    return this.execute(`AdminForceTeamChange "${anyID}"`);
   }
 }

@@ -1,0 +1,49 @@
+name: Core feature request
+description: Suggest an addition to core SquadJS (new events, RCON commands, server data, connectors).
+labels: ['core feature request']
+body:
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched the existing issues and this has not been requested yet.
+          required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe what you're trying to do and why it isn't possible today.
+      placeholder: e.g. "I have no way to get the placement of emplacements from the logs."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: How would you like it solved?
+      description: What should SquadJS do? Include example events, data or config if you have them in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered
+      description: Workarounds or other approaches you've tried.
+
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you like to work on this?
+      options:
+        - 'No'
+        - Yes, I'd like to open a pull request
+        - Maybe, with some guidance
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Anything else?
+      description: Screenshots, links or other context.

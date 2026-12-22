@@ -5,4 +5,7 @@ SquadServerFactory.buildConfigFile()
   .then(() => {
     console.log('Done.');
   })
-  .catch(console.log);
+  .catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  });

@@ -33,7 +33,7 @@ export default class TeamRandomizer extends BasePlugin {
   }
 
   async unmount() {
-    this.server.removeEventListener(`CHAT_COMMAND:${this.options.command}`, this.onChatCommand);
+    this.server.removeListener(`CHAT_COMMAND:${this.options.command}`, this.onChatCommand);
   }
 
   async onChatCommand(info) {
@@ -54,12 +54,12 @@ export default class TeamRandomizer extends BasePlugin {
       players[randomIndex] = temporaryValue;
     }
 
-    let team = '1';
+    let team = 1;
 
     for (const player of players) {
       if (player.teamID !== team) await this.server.rcon.switchTeam(player.eosID);
 
-      team = team === '1' ? '2' : '1';
+      team = team === 1 ? 2 : 1;
     }
   }
 }

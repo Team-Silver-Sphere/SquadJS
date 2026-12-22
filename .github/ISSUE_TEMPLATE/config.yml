@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Support and questions
+    url: https://discord.gg/9F2Ng5C
+    about: Ask setup and configuration questions on the SquadJS Discord. Please keep GitHub issues for bugs and feature requests.
+  - name: Report a security vulnerability
+    url: https://github.com/Team-Silver-Sphere/SquadJS/security/advisories/new
+    about: Report security issues privately. Please do not open a public issue for them.

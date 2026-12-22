@@ -1,4 +1,5 @@
 import EventEmitter from 'events';
+import { setTimeout as delay } from 'timers/promises';
 
 import axios from 'axios';
 
@@ -31,6 +32,11 @@ export default class SquadServer extends EventEmitter {
 
     this.players = [];
 
+    // Players that the last player list updates no longer contain, by EOS ID. The disconnect log
+    // line can be read after the player list was updated without the player.
+    this.recentlyLeftPlayers = new Map();
+    this.recentlyLeftPlayerRetention = 5 * 60 * 1000;
+
     this.squads = [];
     this.tickets = [];
 
@@ -45,10 +51,14 @@ export default class SquadServer extends EventEmitter {
     this.updatePlayerList = this.updatePlayerList.bind(this);
     this.updatePlayerListInterval = 30 * 1000;
     this.updatePlayerListTimeout = null;
+    this.updatePlayerListRunning = null;
+    this.updatePlayerListPending = null;
 
     this.updateSquadList = this.updateSquadList.bind(this);
     this.updateSquadListInterval = 30 * 1000;
     this.updateSquadListTimeout = null;
+    this.updateSquadListRunning = null;
+    this.updateSquadListPending = null;
 
     this.updateLayerInformation = this.updateLayerInformation.bind(this);
     this.updateLayerInformationInterval = 30 * 1000;
@@ -74,7 +84,7 @@ export default class SquadServer extends EventEmitter {
 
     this.admins = await fetchAdminLists(this.options.adminLists);
 
-    await this.rcon.connect();
+    await this.connectRCON();
     await this.updateSquadList();
     await this.updatePlayerList(this);
     await this.updateLayerInformation();
@@ -97,14 +107,15 @@ export default class SquadServer extends EventEmitter {
       host: this.options.rconHost || this.options.host,
       port: this.options.rconPort,
       password: this.options.rconPassword,
-      autoReconnectInterval: this.options.rconAutoReconnectInterval
+      autoReconnectDelay: this.options.rconAutoReconnectInterval
     });
 
     this.rcon.on('CHAT_MESSAGE', async (data) => {
       data.player = await this.getPlayerByEOSID(data.eosID);
       this.emit('CHAT_MESSAGE', data);
 
-      const command = data.message.match(/!([^ ]+) ?(.*)/);
+      // A command counts only at the start of the message, so a command named in a sentence does not run it.
+      const command = data.message.match(/^\s*!([^ ]+) ?(.*)/);
       if (command)
         this.emit(`CHAT_COMMAND:${command[1].toLowerCase()}`, {
           ...data,
@@ -175,7 +186,26 @@ export default class SquadServer extends EventEmitter {
 
     Logger.verbose('SquadServer', 1, 'Setting up new RCON instance...');
     this.setupRCON();
-    await this.rcon.connect();
+    await this.connectRCON();
+  }
+
+  async connectRCON() {
+    // Auto reconnect starts only after the first successful login. When SquadJS starts while the Squad server is
+    // still starting (both restart together), the first attempt is refused and must be repeated here.
+    for (;;) {
+      try {
+        await this.rcon.connect();
+        return;
+      } catch (err) {
+        Logger.verbose(
+          'SquadServer',
+          1,
+          `Failed to connect to RCON. Retrying in ${this.rcon.autoReconnectDelay}ms.`,
+          err
+        );
+        await delay(this.rcon.autoReconnectDelay);
+      }
+    }
   }
 
   setupLogParser() {
@@ -247,7 +277,10 @@ export default class SquadServer extends EventEmitter {
     });
 
     this.logParser.on('PLAYER_DISCONNECTED', async (data) => {
-      data.player = await this.getPlayerByEOSID(data.eosID);
+      // A player in recentlyLeftPlayers is not in the player list, so a list update cannot find them.
+      data.player =
+        this.recentlyLeftPlayers.get(data.eosID)?.player ??
+        (await this.getPlayerByEOSID(data.eosID));
 
       for (const k in data) if (playerIdNames.includes(k)) delete data[k];
 
@@ -444,6 +477,24 @@ export default class SquadServer extends EventEmitter {
   }
 
   async updatePlayerList() {
+    // Calls that arrive while an update is running share one follow-up update. A shared update
+    // starts after the call, so the caller still gets a list that is newer than its call.
+    if (this.updatePlayerListRunning) {
+      if (!this.updatePlayerListPending)
+        this.updatePlayerListPending = this.updatePlayerListRunning.then(() => {
+          this.updatePlayerListPending = null;
+          return this.updatePlayerList();
+        });
+      return this.updatePlayerListPending;
+    }
+
+    this.updatePlayerListRunning = this.runUpdatePlayerList().finally(() => {
+      this.updatePlayerListRunning = null;
+    });
+    return this.updatePlayerListRunning;
+  }
+
+  async runUpdatePlayerList() {
     if (this.updatePlayerListTimeout) clearTimeout(this.updatePlayerListTimeout);
 
     Logger.verbose('SquadServer', 1, `Updating player list...`);
@@ -466,6 +517,14 @@ export default class SquadServer extends EventEmitter {
         });
 
       this.players = players;
+
+      const now = Date.now();
+      const currentEOSIDs = new Set(players.map((player) => player.eosID));
+      for (const eosID of currentEOSIDs) this.recentlyLeftPlayers.delete(eosID);
+      for (const [eosID, player] of Object.entries(oldPlayerInfo))
+        if (!currentEOSIDs.has(eosID)) this.recentlyLeftPlayers.set(eosID, { player, leftAt: now });
+      for (const [eosID, { leftAt }] of this.recentlyLeftPlayers)
+        if (now - leftAt > this.recentlyLeftPlayerRetention) this.recentlyLeftPlayers.delete(eosID);
 
       for (const player of this.players) {
         const oldInfo = oldPlayerInfo[player.eosID];
@@ -498,10 +557,28 @@ export default class SquadServer extends EventEmitter {
 
     Logger.verbose('SquadServer', 1, `Updated player list.`);
 
+    if (this.updatePlayerListTimeout) clearTimeout(this.updatePlayerListTimeout);
     this.updatePlayerListTimeout = setTimeout(this.updatePlayerList, this.updatePlayerListInterval);
   }
 
   async updateSquadList() {
+    // Same coalescing as updatePlayerList.
+    if (this.updateSquadListRunning) {
+      if (!this.updateSquadListPending)
+        this.updateSquadListPending = this.updateSquadListRunning.then(() => {
+          this.updateSquadListPending = null;
+          return this.updateSquadList();
+        });
+      return this.updateSquadListPending;
+    }
+
+    this.updateSquadListRunning = this.runUpdateSquadList().finally(() => {
+      this.updateSquadListRunning = null;
+    });
+    return this.updateSquadListRunning;
+  }
+
+  async runUpdateSquadList() {
     if (this.updateSquadListTimeout) clearTimeout(this.updateSquadListTimeout);
 
     Logger.verbose('SquadServer', 1, `Updating squad list...`);
@@ -514,6 +591,7 @@ export default class SquadServer extends EventEmitter {
 
     Logger.verbose('SquadServer', 1, `Updated squad list.`);
 
+    if (this.updateSquadListTimeout) clearTimeout(this.updateSquadListTimeout);
     this.updateSquadListTimeout = setTimeout(this.updateSquadList, this.updateSquadListInterval);
   }
 
@@ -565,7 +643,7 @@ export default class SquadServer extends EventEmitter {
       const rawData = await this.rcon.execute(`ShowServerInfo`);
       Logger.verbose('SquadServer', 3, `Server information raw data`, rawData);
       const data = JSON.parse(rawData);
-      Logger.verbose('SquadServer', 2, `Server information data`, JSON.data);
+      Logger.verbose('SquadServer', 2, `Server information data`, data);
 
       const info = {
         raw: data,
