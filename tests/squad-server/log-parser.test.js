@@ -435,9 +435,35 @@ describe('damage, wounds and deaths', () => {
     }
   });
 
-  test('PLAYER_REVIVED has no woundTime when the wound line was not read', async () => {
-    const events = await parseLines(parser, lines.playerDamaged, lines.playerRevived);
-    assert.equal(events[1].data.woundTime, undefined);
+  test('PLAYER_REVIVED includes the last damage of the victim when the wound line was not read', async () => {
+    const reviverDamaged = lines.playerDamaged
+      .replace('TestVictim', 'TestPlayerOne')
+      .replace(EOS_1, EOS_3)
+      .replace('BP_Soldier_RU_Rifleman', 'BP_M67Frag');
+    const events = await parseLines(
+      parser,
+      lines.playerDamaged,
+      reviverDamaged,
+      lines.playerRevived,
+      reviverDamaged,
+      lines.playerRevived
+    );
+    const revives = events.filter((event) => event.name === 'PLAYER_REVIVED');
+    assert.equal(revives[0].data.attackerEOSID, EOS_1);
+    assert.equal(revives[0].data.weapon, 'BP_Soldier_RU_Rifleman');
+    assert.equal(revives[0].data.woundTime, undefined);
+    // The first revive ended that, and the damage of the reviver is not the one of the victim.
+    assert.equal(revives[1].data.attackerEOSID, undefined);
+  });
+
+  test('a wound after a death or revive has nothing of the damage before', async () => {
+    const laterWound = lines.playerWounded.replace(EOS_1, EOS_3).replace('15.19.09', '15.30.00');
+    for (const last of [lines.playerDied, lines.playerRevived]) {
+      const events = await parseLines(parser, lines.playerDamaged, last, laterWound);
+      const wounded = events.pop().data;
+      assert.equal(wounded.attackerEOSID, EOS_3);
+      assert.equal(wounded.attackerName, undefined);
+    }
   });
 
   for (const [name, change] of Object.entries(unknownHits)) {
