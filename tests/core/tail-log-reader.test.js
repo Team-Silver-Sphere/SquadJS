@@ -186,6 +186,16 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(2), ['one', 'new']);
   });
 
+  test('reads a new log that has the size of the old one after the log was empty', async () => {
+    fs.appendFileSync(file, 'one\n');
+    await waitForLines(1);
+    const { size } = fs.statSync(file);
+    fs.truncateSync(file, 0);
+    await delay(50); // until the reader has seen the empty log
+    fs.writeFileSync(file, 'new\n'.padStart(size, 'x'));
+    assert.deepEqual(await waitForLines(2), ['one', 'new'.padStart(size - 1, 'x')]);
+  });
+
   test('reads a truncated log that is already longer than before', async () => {
     fs.writeFileSync(file, longLog);
     assert.deepEqual(await waitForLines(200), newLines);
@@ -291,6 +301,7 @@ describe('TailLogReader', () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform');
     t.after(() => Object.defineProperty(process, 'platform', platform));
     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    reader.slowPollInterval = 60000; // only SMB mounts are checked less often
     const copies = ['one\n', 'one\ntwo\n'];
     for (const [i, copy] of copies.entries()) {
       await waitFor(() => !openedFiles.some(isOpen));

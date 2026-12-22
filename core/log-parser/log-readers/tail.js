@@ -150,6 +150,8 @@ export default class TailLogReader {
     const isReplaced = stats.ino !== session.inode || size < session.position;
     if (session.file) await this.readNewLines(session);
     // An empty log shows nothing yet: a tool is just copying it, or the old file still gets lines.
+    // The next one can have the size of the last one, so its start is compared in any case.
+    if (size === 0) session.inode = null;
     if (session.stopped || size === 0) return;
 
     // The open file can also have less than stat reported: on sshfs a new log has the inode number
