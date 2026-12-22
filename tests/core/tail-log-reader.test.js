@@ -427,6 +427,8 @@ describe('TailLogReader', () => {
       let lateLine = '';
       const { open } = fs.promises;
       mock.method(fs.promises, 'statfs', async () => ({ type }));
+      // The log can be missing for a moment at the first call.
+      mock.method(fs.promises, 'statfs', fail('statfs', 'ENOENT'), { times: 1 });
       mock.method(fs.promises, 'realpath', async () => realPath ?? file);
       mock.method(fs.promises, 'stat', async () => look().stats);
       mock.method(fs.promises, 'open', async (...args) => {

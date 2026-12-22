@@ -95,9 +95,11 @@ export default class TailLogReader {
   }
 
   async run(session) {
-    const isOnSmb = await this.isOnSmb().catch(() => false);
+    let isOnSmb = null;
     while (!session.stopped) {
       let delay = this.pollInterval;
+      // The log can be missing at this moment, so this is asked again until there is an answer.
+      if (isOnSmb === null) isOnSmb = await this.isOnSmb().catch(() => null);
       try {
         await this.check(session);
         session.lastError = null;
