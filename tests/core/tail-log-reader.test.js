@@ -477,10 +477,32 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(3), ['one', 'two', 'three']);
   });
 
-  test('does not open or read the log while nothing changes', async () => {
-    moveLog('new\n');
+  testOpenLog('reads a line once that is written just after a tool emptied the log', async () => {
+    fs.appendFileSync(file, 'one\n');
     await waitForLines(1);
-    fs.truncateSync(file, 2); // also when the size does not fit what was read
+    await delay(50);
+    const { size } = fs.statSync(file);
+    const [handle] = openedFiles;
+    const { read } = handle;
+    const readBeforeLine = async (...args) => {
+      const result = await read.apply(handle, args);
+      fs.truncateSync(file, size); // the game continues at its old position
+      fs.appendFileSync(file, 'two\n');
+      return result;
+    };
+    mock.method(handle, 'read', readBeforeLine, { times: 1 });
+    fs.truncateSync(file, 0);
+    await waitForLines(2);
+    fs.appendFileSync(file, 'three\n');
+    await waitForLines(3);
+    await delay(50);
+    assert.deepEqual(received, ['one', 'two', 'three']);
+  });
+
+  test('does not open or read the log while nothing changes', async () => {
+    moveLog(longLog);
+    await waitForLines(200);
+    fs.truncateSync(file, 2000); // also when the size does not fit what was read
     await delay(50);
     const open = mock.method(fs.promises, 'open');
     const read = mock.method(openedFiles.at(-1), 'read');

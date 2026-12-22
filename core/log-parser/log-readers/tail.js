@@ -191,6 +191,8 @@ export default class TailLogReader {
     // in a crash, or a tool is just copying it.
     const head = await this.readHead(session);
     if (!head.equals(session.head.subarray(0, head.length))) return false;
+    // A tool has just emptied the log. A line that the game writes now would be read twice.
+    if (head.length < session.head.length) return true;
 
     while (!session.stopped && session.position < limit) {
       const { file, buffer, position } = session;
