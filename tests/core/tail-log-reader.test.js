@@ -365,6 +365,58 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(202), ['one', 'two', ...newLines]);
   });
 
+  test('follows the log on a mount with 9p', async () => {
+    await reader.unwatch();
+    await waitFor(() => !openedFiles.some(isOpen));
+
+    // As long as a file is open, its path leads to it, even when the log was moved, and it has NUL
+    // bytes instead of new lines.
+    let log;
+    const look = () => {
+      const stats = fs.statSync(file, { bigint: true });
+      if (!openedFiles.some(isOpen)) log = { ino: stats.ino, content: fs.readFileSync(file) };
+      const content = Buffer.alloc(Number(stats.size));
+      log.content.copy(content);
+      return { stats: { ...stats, ino: log.ino }, content };
+    };
+    let lateLine = '';
+    const { open } = fs.promises;
+    mock.method(fs.promises, 'stat', async () => look().stats);
+    mock.method(fs.promises, 'open', async (...args) => {
+      look();
+      const handle = await open(...args);
+      fs.appendFileSync(file, lateLine);
+      lateLine = '';
+      handle.stat = async () => look().stats;
+      handle.read = async (buffer, offset, length, position) => {
+        const bytes = look().content.subarray(position, position + length);
+        return { buffer, bytesRead: bytes.copy(buffer, offset) };
+      };
+      return handle;
+    });
+
+    await reader.watch();
+    fs.appendFileSync(file, 'one\n');
+    await waitForLines(1);
+    lateLine = 'three\n'; // written just after the log was opened
+    fs.appendFileSync(file, 'two\n');
+    await waitForLines(3);
+    moveLog('new\n');
+    await waitForLines(4);
+    moveLog(longLog);
+    assert.deepEqual(await waitForLines(204), ['one', 'two', 'three', 'new', ...newLines]);
+  });
+
+  test('skips NUL bytes in the log', async () => {
+    fs.appendFileSync(file, 'one\n\0\0\0two\n');
+    assert.deepEqual(await waitForLines(2), ['one', 'two']);
+    // When a tool empties the log, the game continues at its old position.
+    fs.truncateSync(file, 0);
+    fs.truncateSync(file, 200000);
+    fs.appendFileSync(file, 'three\n');
+    assert.deepEqual(await waitForLines(3), ['one', 'two', 'three']);
+  });
+
   test('does not open or read the log while nothing changes', async () => {
     moveLog('new\n');
     await waitForLines(1);

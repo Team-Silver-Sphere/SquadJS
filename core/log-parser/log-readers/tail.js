@@ -124,15 +124,15 @@ export default class TailLogReader {
     if (session.file) await this.readNewLines(session);
     if (session.stopped) return;
 
-    // The open file can also have less than stat reported, because on sshfs a new log has the inode
-    // number of the old one.
+    // The open file can also have less than stat reported: on sshfs a new log has the inode number
+    // of the old one, and on 9p the new lines can be missing until the log is opened again.
     if (isReplaced || session.position < size) {
       // The old file is closed first, because on sshfs the new one would show its content.
       await this.closeFile(session);
       session.file = await fs.promises.open(this.filePath, 'r');
-      if (!(await this.readNewLines(session))) {
+      if (!(await this.readNewLines(session, size))) {
         this.startFromZero(session);
-        await this.readNewLines(session);
+        await this.readNewLines(session, size);
       }
     }
     session.inode = stats.ino;
@@ -156,23 +156,29 @@ export default class TailLogReader {
   }
 
   // Returns false without reading further when the open file is not the log that was read before.
-  async readNewLines(session) {
+  async readNewLines(session, limit = Infinity) {
     // A shorter file is the same log too: its size can come from a cache, it can have lost its end
     // in a crash, or a tool is just copying it.
     const head = await this.readHead(session);
     if (!head.equals(session.head.subarray(0, head.length))) return false;
 
-    while (!session.stopped) {
+    while (!session.stopped && session.position < limit) {
       const { file, buffer, position } = session;
-      const { bytesRead } = await file.read(buffer, 0, buffer.length, position);
-      if (bytesRead === 0) break;
-      const bytes = buffer.subarray(0, bytesRead);
-      session.position += bytesRead;
+      const length = Math.min(buffer.length, limit - position);
+      const { bytesRead } = await file.read(buffer, 0, length, position);
+      let bytes = buffer.subarray(0, bytesRead);
+      // 9p mounts, which WSL uses for Windows folders, can return NUL bytes for lines that were
+      // written after the file was opened. check() opens the log again then, and reads only up to
+      // the size from before that.
+      if (limit === Infinity && bytes.includes(0)) bytes = bytes.subarray(0, bytes.indexOf(0));
+      if (bytes.length === 0) break;
+      session.position += bytes.length;
       session.head = Buffer.concat([session.head, bytes]).subarray(0, HEAD_SIZE);
 
+      // A tool that empties the log while the game runs leaves NUL bytes before the next line.
       // Not readline: it also splits lines at a lone \r and at U+2028 and U+2029, which player
       // names can contain.
-      const text = session.line + session.decoder.write(bytes);
+      const text = session.line + session.decoder.write(bytes).replaceAll('\0', '');
       const lines = text.split('\n');
       session.line = lines.pop();
       for (const line of lines) this.emitLine(session, line);
@@ -181,9 +187,8 @@ export default class TailLogReader {
   }
 
   startFromZero(session) {
-    // The last line of the old file can lack a line break. After it, sshfs can return NUL bytes up
-    // to the size of the new file. end() also resets the decoder.
-    const line = (session.line + session.decoder.end()).replace(/\0+$/, '');
+    // The last line of the old file can lack a line break.
+    const line = session.line + session.decoder.end(); // end() also resets the decoder
     session.line = '';
     session.position = 0;
     session.head = Buffer.alloc(0);
