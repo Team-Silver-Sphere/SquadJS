@@ -90,3 +90,72 @@ describe('errors', () => {
     assert.equal(verbose.mock.callCount(), 0);
   });
 });
+
+describe('players', () => {
+  let plugin;
+  beforeEach(async () => {
+    plugin = await startPlugin();
+    plugin.verbose = (level, message) => assert.fail(message);
+  });
+
+  const connect = (player, ip = IP_1) => send('PLAYER_CONNECTED', { player, ip });
+  const wound = (attacker) => send('PLAYER_WOUNDED', { time, attacker });
+  const players = () =>
+    plugin.models.Player.findAll({
+      attributes: ['eosID', 'steamID', 'lastName', 'lastIP'],
+      order: ['id'],
+      raw: true
+    });
+  const withoutSteamID = { ...player1, steamID: undefined };
+  const row = { eosID: EOS_1, steamID: STEAM_1, lastName: player1.name, lastIP: IP_1 };
+
+  test('a new name updates the row and keeps the IP', async () => {
+    await connect(player1);
+    await wound({ ...player1, name: 'NewName' });
+    assert.deepEqual(await players(), [{ ...row, lastName: 'NewName' }]);
+  });
+
+  test('a player saved with only an EOS ID gets their Steam ID', async () => {
+    await connect(withoutSteamID);
+    await wound(player1);
+    assert.deepEqual(await players(), [row]);
+    assert.equal((await plugin.models.Wound.findOne()).attacker, STEAM_1);
+  });
+
+  test('a player saved with only a Steam ID gets their EOS ID', async () => {
+    await plugin.models.Player.create({ steamID: STEAM_1 });
+    await connect(player1);
+    assert.deepEqual(await players(), [row]);
+  });
+
+  test('a row for each ID of the same player becomes one row', async () => {
+    await plugin.models.Player.create({ steamID: STEAM_1 });
+    await connect(withoutSteamID);
+    await wound(player1);
+    assert.deepEqual(await players(), [row]);
+  });
+
+  test('a player seen without a Steam ID keeps the saved one', async () => {
+    await connect(player1);
+    await connect(withoutSteamID);
+    assert.deepEqual(await players(), [row]);
+  });
+
+  test('an EOS ID that moves to another Steam ID leaves the old wounds alone', async () => {
+    await connect(player1);
+    await wound(player1);
+    await connect({ ...player1, steamID: STEAM_2 });
+    assert.deepEqual(await players(), [
+      { ...row, eosID: null },
+      { ...row, steamID: STEAM_2 }
+    ]);
+    assert.equal((await plugin.models.Wound.findOne()).attacker, STEAM_1);
+  });
+
+  test('events with the same new players at the same time are all saved', async () => {
+    await connect(withoutSteamID);
+    await Promise.all(Array.from({ length: 20 }, () => send('PLAYER_WOUNDED')));
+    assert.equal(await plugin.models.Player.count(), 2);
+    assert.equal(await plugin.models.Wound.count(), 20);
+  });
+});

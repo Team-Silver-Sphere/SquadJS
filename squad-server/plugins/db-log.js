@@ -2,10 +2,11 @@ import Sequelize from 'sequelize';
 
 import BasePlugin from './base-plugin.js';
 
-const { DataTypes, QueryTypes } = Sequelize;
+const { DataTypes, QueryTypes, UniqueConstraintError } = Sequelize;
 
 const MIGRATION_LOCK_TIMEOUT_SECONDS = 5;
 const MIGRATION_LOCK_ATTEMPTS = 6;
+const PLAYER_SAVE_ATTEMPTS = 5;
 
 export default class DBLog extends BasePlugin {
   static get description() {
@@ -552,6 +553,42 @@ export default class DBLog extends BasePlugin {
     return player.steamID ? ['steamID'] : ['eosID'];
   }
 
+  async savePlayer(player, values = {}) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (player.eosID && player.steamID) await this.linkPlayerIDs(player);
+        await this.models.Player.upsert(
+          { eosID: player.eosID, steamID: player.steamID, lastName: player.name, ...values },
+          { conflictFields: this.getPlayerConflictFields(player) }
+        );
+        return;
+      } catch (error) {
+        // Another event or another instance can save the same player between these queries.
+        if (!(error instanceof UniqueConstraintError) || attempt === PLAYER_SAVE_ATTEMPTS)
+          throw error;
+      }
+    }
+  }
+
+  async linkPlayerIDs({ eosID, steamID }) {
+    // The upsert finds the player by Steam ID. When another row has the EOS ID, it fails on the unique eosID,
+    // or on MySQL and MariaDB, which match a row on any unique column, it can update that row instead.
+    const { Player } = this.models;
+    const row = await Player.findOne({ where: { eosID } });
+    if (!row || row.steamID === steamID) return;
+
+    if (row.steamID) {
+      // Wounds, deaths and revives reference the Steam ID, so the row stays with its old Steam ID.
+      await Player.update({ eosID: null }, { where: { id: row.id } });
+    } else if (await Player.count({ where: { steamID } })) {
+      // The player has two rows, one for each ID. Nothing references the row without a Steam ID.
+      await Player.update({ lastIP: row.lastIP }, { where: { steamID, lastIP: null } });
+      await Player.destroy({ where: { id: row.id, steamID: null } });
+    } else {
+      await Player.update({ steamID }, { where: { id: row.id, steamID: null } });
+    }
+  }
+
   async prepareToMount() {
     await this.models.Server.sync();
     await this.models.Match.sync();
@@ -639,28 +676,8 @@ export default class DBLog extends BasePlugin {
   }
 
   async onPlayerWounded(info) {
-    if (info.attacker)
-      await this.models.Player.upsert(
-        {
-          eosID: info.attacker.eosID,
-          steamID: info.attacker.steamID,
-          lastName: info.attacker.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.attacker)
-        }
-      );
-    if (info.victim)
-      await this.models.Player.upsert(
-        {
-          eosID: info.victim.eosID,
-          steamID: info.victim.steamID,
-          lastName: info.victim.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.victim)
-        }
-      );
+    if (info.attacker) await this.savePlayer(info.attacker);
+    if (info.victim) await this.savePlayer(info.victim);
 
     await this.models.Wound.create({
       server: this.options.overrideServerID || this.server.id,
@@ -683,28 +700,8 @@ export default class DBLog extends BasePlugin {
   }
 
   async onPlayerDied(info) {
-    if (info.attacker)
-      await this.models.Player.upsert(
-        {
-          eosID: info.attacker.eosID,
-          steamID: info.attacker.steamID,
-          lastName: info.attacker.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.attacker)
-        }
-      );
-    if (info.victim)
-      await this.models.Player.upsert(
-        {
-          eosID: info.victim.eosID,
-          steamID: info.victim.steamID,
-          lastName: info.victim.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.victim)
-        }
-      );
+    if (info.attacker) await this.savePlayer(info.attacker);
+    if (info.victim) await this.savePlayer(info.victim);
 
     await this.models.Death.create({
       server: this.options.overrideServerID || this.server.id,
@@ -728,39 +725,9 @@ export default class DBLog extends BasePlugin {
   }
 
   async onPlayerRevived(info) {
-    if (info.attacker)
-      await this.models.Player.upsert(
-        {
-          eosID: info.attacker.eosID,
-          steamID: info.attacker.steamID,
-          lastName: info.attacker.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.attacker)
-        }
-      );
-    if (info.victim)
-      await this.models.Player.upsert(
-        {
-          eosID: info.victim.eosID,
-          steamID: info.victim.steamID,
-          lastName: info.victim.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.victim)
-        }
-      );
-    if (info.reviver)
-      await this.models.Player.upsert(
-        {
-          eosID: info.reviver.eosID,
-          steamID: info.reviver.steamID,
-          lastName: info.reviver.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.reviver)
-        }
-      );
+    if (info.attacker) await this.savePlayer(info.attacker);
+    if (info.victim) await this.savePlayer(info.victim);
+    if (info.reviver) await this.savePlayer(info.reviver);
 
     await this.models.Revive.create({
       server: this.options.overrideServerID || this.server.id,
@@ -792,17 +759,7 @@ export default class DBLog extends BasePlugin {
     // The player can be missing from the player list, for example when they leave while they join.
     if (!info.player) return;
 
-    await this.models.Player.upsert(
-      {
-        eosID: info.player.eosID,
-        steamID: info.player.steamID,
-        lastName: info.player.name,
-        lastIP: info.ip
-      },
-      {
-        conflictFields: this.getPlayerConflictFields(info.player)
-      }
-    );
+    await this.savePlayer(info.player, { lastIP: info.ip });
   }
 
   async addEosIDColumns() {
