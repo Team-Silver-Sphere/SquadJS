@@ -36,7 +36,7 @@ export default class DiscordSubsystemRestarter extends BasePlugin {
   constructor(server, options, connectors) {
     super(server, options, connectors);
 
-    this.onMessage = this.onMessage.bind(this);
+    this.onMessage = this.catchErrors(this.onMessage);
   }
 
   async mount() {
@@ -51,24 +51,28 @@ export default class DiscordSubsystemRestarter extends BasePlugin {
     // check the author of the message is not a bot
     if (message.author.bot) return;
 
-    if (message.content.match(/!squadjs restartsubsystem rcon/i)) {
-      if (!message.member.roles.cache.has(this.options.role)) {
-        message.reply('you do not have permission to do that.');
-        return;
-      }
+    if (message.content.match(/!squadjs restartsubsystem rcon/i))
+      await this.restartSubsystem(message, 'RCON', () => this.server.restartRCON());
 
-      await this.server.restartRCON();
-      message.reply('restarted the SquadJS RCON subsystem.');
+    if (message.content.match(/!squadjs restartsubsystem logparser/i))
+      await this.restartSubsystem(message, 'LogParser', () => this.server.restartLogParser());
+  }
+
+  async restartSubsystem(message, name, restart) {
+    // A direct message has no member, so nobody has the role there.
+    if (!message.member?.roles.cache.has(this.options.role)) {
+      await message.reply('you do not have permission to do that.');
+      return;
     }
 
-    if (message.content.match(/!squadjs restartsubsystem logparser/i)) {
-      if (!message.member.roles.cache.has(this.options.role)) {
-        message.reply('you do not have permission to do that.');
-        return;
-      }
-
-      await this.server.restartLogParser();
-      message.reply('restarted the SquadJS LogParser subsystem.');
+    try {
+      await restart();
+    } catch (err) {
+      this.verbose(1, `Failed to restart the ${name} subsystem:`, err);
+      await message.reply(`failed to restart the SquadJS ${name} subsystem. See the SquadJS log.`);
+      return;
     }
+
+    await message.reply(`restarted the SquadJS ${name} subsystem.`);
   }
 }

@@ -38,7 +38,7 @@ export default class DiscordPlaceholder extends BasePlugin {
 
     this.escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-    this.onMessage = this.onMessage.bind(this);
+    this.onMessage = this.catchErrors(this.onMessage);
   }
 
   async mount() {
