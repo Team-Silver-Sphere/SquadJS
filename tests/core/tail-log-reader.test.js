@@ -10,6 +10,17 @@ import { silenceLogger } from '../helpers/quiet-logger.js';
 
 silenceLogger('LogParser');
 
+// Every log file that was opened. The references keep garbage collection from closing a file that
+// was left open, because Node.js 24 only warns about that.
+const openedFiles = [];
+const { open } = fs.promises;
+fs.promises.open = async (...args) => {
+  const handle = await open(...args);
+  openedFiles.push(handle);
+  return handle;
+};
+const isOpen = (handle) => handle.fd !== -1;
+
 let logDir;
 let file;
 let reader;
@@ -30,7 +41,10 @@ beforeEach(async () => {
 afterEach(async () => {
   mock.restoreAll();
   await reader.unwatch();
+  for (let i = 0; i < 100 && openedFiles.some(isOpen); i++) await delay(10);
+  const leftOpen = openedFiles.splice(0).filter(isOpen);
   fs.rmSync(logDir, { recursive: true, force: true });
+  assert.equal(leftOpen.length, 0, 'a log file was left open');
 });
 
 async function waitForLines(count) {
@@ -141,16 +155,8 @@ describe('TailLogReader', () => {
     assert.deepEqual(await waitForLines(2), ['one', 'new']);
   });
 
-  const openLogs = () =>
-    fs.readdirSync('/proc/self/fd').filter((fd) => {
-      try {
-        return fs.readlinkSync(`/proc/self/fd/${fd}`).startsWith(logDir);
-      } catch {
-        return false;
-      }
-    }).length;
-
-  test('stops cleanly at any moment', { skip: process.platform !== 'linux' }, async () => {
+  // Windows cannot overwrite the backup while the reader still has it open.
+  test('stops cleanly at any moment', { skip: process.platform === 'win32' }, async () => {
     const { stat, open } = fs.promises;
     mock.method(fs.promises, 'stat', async (...args) => {
       const stats = await stat(...args);
@@ -169,15 +175,13 @@ describe('TailLogReader', () => {
         fs.renameSync(file, path.join(logDir, 'SquadGame-backup.log'));
         fs.writeFileSync(file, data);
       }
-      await delay(i % 20);
+      await delay(i % 30); // long enough to also stop while a new log is opened
       const stopped = reader.unwatch();
       fs.appendFileSync(file, data);
       await stopped;
       await reader.watch();
     }
     await reader.unwatch();
-    for (let i = 0; i < 100 && openLogs() > 0; i++) await delay(10);
-    assert.equal(openLogs(), 0);
 
     received.length = 0;
     fs.appendFileSync(file, 'after unwatch\n');
