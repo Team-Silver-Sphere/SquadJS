@@ -124,7 +124,9 @@ export default async function fetchAdminLists(adminLists, timeout = REMOTE_LIST_
             .split(':');
 
           const buffer = new WritableBuffer();
-          const ftpClient = new FTPClient();
+          // Some servers, for example behind NAT, announce another address for the transfer.
+          // basic-ftp only accepts that with this option.
+          const ftpClient = new FTPClient(undefined, { allowSeparateTransferHost: true });
           try {
             await ftpClient.access({ host, port, user, password });
             await ftpClient.downloadTo(buffer, remoteFilePath);

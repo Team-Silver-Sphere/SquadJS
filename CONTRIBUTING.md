@@ -48,19 +48,24 @@ loaded when you use an MSSQL database.
 or update a dependency, commit the updated `yarn.lock` with your change. CI fails if
 `yarn.lock` doesn't match the `package.json` files.
 
+`resolutions` in the root `package.json` replaces versions with known vulnerabilities that one of
+our dependencies still asks for. Remove an entry when that dependency no longer needs it.
+
 ## Tests
 
 Tests use Node.js's built-in test runner (`node:test`), so they need no extra packages. Run them
 with `yarn test`. They live in `tests/`, in files ending in `.test.js`:
 
-- `tests/core/`: the ID parser and the RCON connection (packets, login, timeouts, reconnecting).
-- `tests/squad-server/`: the log-parser rules and the Squad RCON responses (chat, `ListPlayers`,
-  `ListSquads`, maps).
+- `tests/core/`: the ID parser, the RCON connection (packets, login, timeouts, reconnecting) and
+  the FTP log reader.
+- `tests/squad-server/`: the log-parser rules, the Squad RCON responses (chat, `ListPlayers`,
+  `ListSquads`, maps) and the admin lists.
 - `tests/fixtures/`: Squad log lines and RCON responses the tests use.
-- `tests/helpers/`: a fake RCON server and a log-parser harness.
+- `tests/helpers/`: a fake RCON server, a fake FTP server and a log-parser harness.
 
 Tests never touch the network, a real Squad server, a database or Discord. The RCON tests use an
-in-memory fake socket that answers like a Squad server.
+in-memory fake socket that answers like a Squad server. The FTP, SFTP and HTTP tests start their
+own small server on the local machine.
 
 Tests marked `todo` describe known bugs: they fail today and the runner reports them without
 failing the run. When you fix one of those bugs, remove the `todo` option so the test guards the
