@@ -599,6 +599,45 @@ describe('EOS ID columns of an existing database', () => {
     assert.equal(messages.at(-1), 'Added EOS ID columns and indexes to DBLog_Wounds.');
   });
 
+  // The table of another role in "public". Sequelize sees no columns of a table that the role has no rights on.
+  function mockPublicTable(t, isHidden) {
+    const table = { tableName: 'DBLog_Wounds', schema: 'public' };
+    t.mock.method(database, 'getDialect', () => 'postgres');
+    t.mock.method(database.getQueryInterface(), 'describeTable', async () => {
+      throw new Error('No description found for "DBLog_Wounds" table.');
+    });
+    t.mock.method(database, 'query', async (sql, { replacements }) =>
+      isHidden(sql, replacements) ? [] : [table]
+    );
+    return table;
+  }
+
+  test('are not added on Postgres to a table that sync() does not use', async (t) => {
+    // The role has its own schema, which is still empty. Without rights on the table in "public", sync() creates one
+    // in the own schema.
+    const plugin = await startPlugin();
+    const tableExists = t.mock.method(
+      database.getQueryInterface(),
+      'tableExists',
+      async () => false
+    );
+    const table = mockPublicTable(
+      t,
+      (sql, { exists }) => sql.includes('(:exists OR n.nspname = current_schema())') && !exists
+    );
+    await plugin.addEosIDColumns();
+
+    // With rights on the table, sync() uses it.
+    tableExists.mock.mockImplementation(async () => true);
+    assert.deepEqual(await plugin.findTable(plugin.models.Wound), table);
+  });
+
+  test('are not added on Postgres to a table that the role may not read', async (t) => {
+    const plugin = await startPlugin();
+    mockPublicTable(t, (sql) => sql.includes("has_any_column_privilege(c.oid, 'SELECT')"));
+    await plugin.addEosIDColumns();
+  });
+
   test('stop the start when the table can not be read', async (t) => {
     const plugin = await startPlugin();
     t.mock.method(database, 'query', async () => {

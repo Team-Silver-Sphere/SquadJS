@@ -874,19 +874,26 @@ export default class DBLog extends BasePlugin {
   }
 
   async findTable(model) {
-    // Returns the table for the methods of the query interface, or null when it does not exist. tableExists() is
-    // not used: it finds no table with the Sequelize option "schema" on MariaDB and SQLite, and on Postgres it
-    // looks only in the schema "public", while a query finds a table in every schema of the search_path.
+    // Returns the existing table that sync() uses, for the methods of the query interface, or null without one.
+    // tableExists() alone is not enough: it finds no table with the Sequelize option "schema" on MariaDB and SQLite,
+    // and on Postgres it looks only in the schema "public", while a query finds a table in every schema of the
+    // search_path.
     const database = this.options.database;
     const queryInterface = database.getQueryInterface();
     const table = model.getTableName();
 
     if (database.getDialect() === 'postgres') {
+      // When tableExists() is false, sync() creates the table in the first schema of the search_path. A later schema
+      // can have the tables of another role, which this role may not read or change.
       const [found] = await database.query(
         'SELECT c.relname AS "tableName", n.nspname AS "schema" FROM pg_class c ' +
-          'JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass(:table)',
+          'JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass(:table) ' +
+          "AND has_any_column_privilege(c.oid, 'SELECT') AND (:exists OR n.nspname = current_schema())",
         {
-          replacements: { table: queryInterface.queryGenerator.quoteTable(table) },
+          replacements: {
+            table: queryInterface.queryGenerator.quoteTable(table),
+            exists: await queryInterface.tableExists(table)
+          },
           type: QueryTypes.SELECT
         }
       );
