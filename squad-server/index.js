@@ -186,7 +186,20 @@ export default class SquadServer extends EventEmitter {
 
     this.rcon.on('SQUAD_CREATED', async (data) => {
       data.player = await this.getPlayerByEOSID(data.playerEOSID, true);
-      data.player.squadID = data.squadID;
+
+      // The player is null when the list does not contain them. The squad ID is text in the chat line and a
+      // number in the player list.
+      const squadID = Number(data.squadID);
+      const oldSquadID = data.player?.squadID;
+      if (data.player && oldSquadID !== squadID) {
+        // The list was not up to date yet, so the next update would not report this change.
+        data.player.squadID = squadID;
+        this.emit('PLAYER_SQUAD_CHANGE', {
+          player: data.player,
+          oldSquadID,
+          newSquadID: squadID
+        });
+      }
 
       delete data.playerName;
       for (const k in data) if (k.startsWith('player') && k.endsWith('ID')) delete data[k];
@@ -285,8 +298,11 @@ export default class SquadServer extends EventEmitter {
       this.layerHistory = this.layerHistory.slice(0, this.layerHistoryMaxLength);
 
       this.currentLayer = data.layer;
-      await this.updateAdmins();
       this.emit('NEW_GAME', data);
+
+      // Remote lists can take many seconds, so NEW_GAME does not wait for them. The events that follow in the
+      // log would be emitted first.
+      await this.updateAdmins();
     });
 
     this.logParser.on('JOIN_SUCCEEDED', async (data) => {
@@ -442,8 +458,9 @@ export default class SquadServer extends EventEmitter {
     // using this.players directly to keep the function sync
     const player = anyIDToPlayer(anyID, this.players);
     if (player === undefined) return;
-    for (const idName of playerIdNames)
-      if (player[idName] in this.admins) return this.admins[player[idName]];
+    // An admin can be listed by Steam ID in one list and by EOS ID in another.
+    const entries = playerIdNames.map((idName) => this.admins[player[idName]]).filter(Boolean);
+    if (entries.length > 0) return Object.assign({}, ...entries);
   }
 
   /**
@@ -508,7 +525,10 @@ export default class SquadServer extends EventEmitter {
     const fails = [];
     ret.forEach((ID) => (filter(ID) ? matches : fails).push(ID));
     if (fails.length) {
-      const remappedIDs = anyIDsToPlayers(fails, this.players).map((player) => player[type]);
+      // Players from the Epic Games Store have no Steam ID.
+      const remappedIDs = anyIDsToPlayers(fails, this.players)
+        .map((player) => player[type])
+        .filter(Boolean);
       // deduplicate output after remapping
       return [...new Set(matches.concat(remappedIDs))];
     }

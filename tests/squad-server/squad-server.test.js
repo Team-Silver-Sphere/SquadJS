@@ -88,3 +88,91 @@ describe('players in the log', () => {
     assert.equal(server.players[0].playercontroller, 'BP_PlayerController_C_2146458266');
   });
 });
+
+describe('SQUAD_CREATED', () => {
+  const squadCreated = () =>
+    server.rcon.processChatPacket({
+      body: `[TAG] TestPlayerOne (Online IDs: EOS: ${EOS_1} steam: ${STEAM_1}) has created Squad 3 (Squad Name: MORTARS) on 75th Logistics Battalion`
+    });
+  let events;
+  beforeEach(() => {
+    events = recordEvents(server, 'SQUAD_CREATED', 'PLAYER_SQUAD_CHANGE');
+  });
+  const names = () => events.map((event) => event.name);
+
+  test('is emitted without a player when the player is not in the list', async () => {
+    squadCreated();
+    await waitFor(() => events.length === 1);
+    assert.equal(events[0].data.player, null);
+    assert.equal(events[0].data.squadID, '3');
+    assert.equal(events[0].data.squadName, 'MORTARS');
+  });
+
+  test('does not cause a second PLAYER_SQUAD_CHANGE', async () => {
+    responses.ListPlayers = ONE;
+    await server.updatePlayerList();
+
+    responses.ListPlayers = ONE.replace('Squad ID: N/A', 'Squad ID: 3');
+    squadCreated();
+    await waitFor(() => events.length === 2);
+    assert.equal(events[1].data.player.squadID, 3);
+    await server.updatePlayerList();
+
+    assert.deepEqual(names(), ['PLAYER_SQUAD_CHANGE', 'SQUAD_CREATED']);
+    assert.equal(events[0].data.oldSquadID, null);
+    assert.equal(events[0].data.newSquadID, 3);
+  });
+
+  test('reports the squad change when the list does not contain the squad yet', async () => {
+    responses.ListPlayers = ONE;
+    squadCreated();
+    await waitFor(() => events.length === 2);
+    responses.ListPlayers = ONE.replace('Squad ID: N/A', 'Squad ID: 3');
+    await server.updatePlayerList();
+
+    assert.deepEqual(names(), ['PLAYER_SQUAD_CHANGE', 'SQUAD_CREATED']);
+    assert.equal(events[0].data.oldSquadID, null);
+    assert.equal(events[0].data.newSquadID, 3);
+  });
+});
+
+describe('NEW_GAME', () => {
+  test('does not wait for the admin lists', async () => {
+    let finishAdmins;
+    server.updateAdmins = () => new Promise((resolve) => (finishAdmins = resolve));
+    const events = recordEvents(server, 'NEW_GAME', 'TICK_RATE');
+
+    await parse(lines.newGame);
+    await tick();
+    await parse(lines.serverTickRate);
+
+    assert.deepEqual(
+      events.map((event) => event.name),
+      ['NEW_GAME', 'TICK_RATE']
+    );
+    assert.equal(typeof finishAdmins, 'function'); // the lists are still updated
+    finishAdmins();
+  });
+});
+
+describe('admin permissions', () => {
+  test('getAdminPermsByAnyID merges the entries for the Steam ID and the EOS ID', () => {
+    server.players = [{ steamID: STEAM_1, eosID: EOS_1 }];
+    server.admins = { [STEAM_1]: { kick: true }, [EOS_1]: { ban: true } };
+
+    assert.deepEqual(server.getAdminPermsByAnyID(EOS_1), { kick: true, ban: true });
+    assert.deepEqual(server.getAdminPermsByAnyID(STEAM_1), { kick: true, ban: true });
+    assert.deepEqual(server.admins, { [STEAM_1]: { kick: true }, [EOS_1]: { ban: true } });
+
+    server.admins = {};
+    assert.equal(server.getAdminPermsByAnyID(STEAM_1), undefined);
+  });
+
+  test('getAdminsWithPermission leaves out an admin without the requested ID', () => {
+    server.players = [{ eosID: EOS_1 }];
+    server.admins = { [EOS_1]: { kick: true } };
+
+    assert.deepEqual(server.getAdminsWithPermission('kick'), []);
+    assert.deepEqual(server.getAdminsWithPermission('kick', 'eosID'), [EOS_1]);
+  });
+});
