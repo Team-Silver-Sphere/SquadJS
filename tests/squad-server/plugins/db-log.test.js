@@ -604,6 +604,20 @@ describe('EOS ID columns and indexes of an existing database', () => {
     assert.deepEqual(await findIndexes(), indexes);
   });
 
+  test('are not added for a column that differs only in upper and lower case', async () => {
+    let plugin = await startPlugin();
+    await plugin.unmount();
+    await removeColumns(plugin);
+    await database.query('ALTER TABLE `DBLog_Wounds` ADD COLUMN `victimEOSID` VARCHAR(255)');
+    for (const starts of [1, 2]) {
+      plugin = await startPlugin();
+      await send('PLAYER_WOUNDED');
+      await plugin.unmount();
+      const [rows] = await database.query('SELECT `victimEOSID` FROM `DBLog_Wounds`');
+      assert.deepEqual(rows, Array(starts).fill({ victimEOSID: EOS_2 }));
+    }
+  });
+
   for (const [name, queries] of [
     ['an expression', ['CREATE INDEX `custom` ON `DBLog_Wounds` (substr(`time`, 1, 10))']],
     [
@@ -634,8 +648,8 @@ describe('EOS ID columns and indexes of an existing database', () => {
     const table = { tableName: 'DBLog_Wounds', schema: 'squadjs' };
     const calls = [];
     const mock = (method, result) =>
-      t.mock.method(queryInterface, method, async (name) => {
-        calls.push([method, name]);
+      t.mock.method(queryInterface, method, async (name, column) => {
+        calls.push([method, name, ...(method === 'addColumn' ? [column] : [])]);
         return result;
       });
     mock('showIndex', []);
@@ -645,7 +659,8 @@ describe('EOS ID columns and indexes of an existing database', () => {
     t.mock.method(database, 'transaction', (run) => run({}));
     t.mock.method(plugin, 'findColumns', async (name) => {
       calls.push(['findColumns', name]);
-      return ['id'];
+      // On Postgres this is another column.
+      return ['id', 'victimEOSID'];
     });
     t.mock.method(database, 'query', async (sql, { replacements }) =>
       replacements?.table.includes('DBLog_Wounds') ? [table] : []
@@ -656,8 +671,8 @@ describe('EOS ID columns and indexes of an existing database', () => {
     assert.deepEqual(calls, [
       ['findColumns', table],
       ['showIndex', table],
-      ['addColumn', table],
-      ['addColumn', table],
+      ['addColumn', table, 'victimEosID'],
+      ['addColumn', table, 'attackerEosID'],
       ['addIndex', table],
       ['addIndex', table],
       ['addIndex', table],

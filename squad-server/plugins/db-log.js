@@ -837,6 +837,9 @@ export default class DBLog extends BasePlugin {
     // Tables created before the EOS ID columns existed get them here, because sync() does not add missing columns.
     // It adds missing indexes, but waits for a lock without a limit, so they are added here too.
     const queryInterface = this.options.database.getQueryInterface();
+    // Only on Postgres, names that differ just in upper and lower case are different columns.
+    const isPostgres = this.options.database.getDialect() === 'postgres';
+    const toKey = (column) => (isPostgres ? column : column.toLowerCase());
 
     for (const modelName of ['Player', 'Wound', 'Death', 'Revive']) {
       const model = this.models[modelName];
@@ -848,11 +851,11 @@ export default class DBLog extends BasePlugin {
         column.endsWith('EosID')
       );
       const findMissing = async () => {
-        const existingColumns = await this.findColumns(table);
+        const existingColumns = (await this.findColumns(table)).map(toKey);
         // By name, like sync() does it.
         const existingIndexes = (await queryInterface.showIndex(table)).map((index) => index.name);
         return {
-          columns: columns.filter((column) => !existingColumns.includes(column)),
+          columns: columns.filter((column) => !existingColumns.includes(toKey(column))),
           indexes: model._indexes.filter((index) => !existingIndexes.includes(index.name))
         };
       };
