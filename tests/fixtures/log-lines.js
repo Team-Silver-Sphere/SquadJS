@@ -24,6 +24,9 @@ export const lines = {
 
   deployableSpawned: `[2026.10.01-12.00.00:000][123]LogSquad: Deployable BP_FOBRadio_Woodland_C_2147 spawned for team 1 at location {X=1250.5,Y=-300.25,Z=42.0} by player TestPlayerOne (ID: 42, OnlineIDs: EOS: ${EOS_1} steam: ${STEAM_1})`,
 
+  // Real format: PR #424. The chain ID can have a leading space.
+  mapMarkerPlaced: `[2026.10.02-06.50.04:649][ 64]LogSquad: Player TestPlayerOne (Team: 1; ID: EOS: ${EOS_1} steam: ${STEAM_1}) placed a new map marker for team 1 : Type: BP_MapMarker_Option_Marksman ; Location: -109220.00000, -25138.00000, 667.00000`,
+
   // Real format: PR #401 (with a standard map).
   newGame:
     '[2025.02.22-22.42.54:323][177]LogWorld: Bringing World /Game/Maps/Narva/Gameplay_Layers/Narva_AAS_v1.Narva_AAS_v1 up for play (max tick rate 50) at 2025.02.22-23.42.54',
@@ -96,6 +99,7 @@ export const expectedEvent = {
   captureZoneNeutralized: 'CAPTURE_ZONE_NEUTRALIZED',
   deployableDamaged: 'DEPLOYABLE_DAMAGED',
   deployableSpawned: 'DEPLOYABLE_SPAWNED',
+  mapMarkerPlaced: 'MAP_MARKER_PLACED',
   newGame: 'NEW_GAME',
   newGameMod: 'NEW_GAME',
   newGameMapPlugin: 'NEW_GAME',
