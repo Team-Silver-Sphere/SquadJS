@@ -508,15 +508,35 @@ export default class DBLog extends BasePlugin {
       onDelete: 'CASCADE'
     });
 
-    this.onTickRate = this.onTickRate.bind(this);
-    this.onUpdatedA2SInformation = this.onUpdatedA2SInformation.bind(this);
-    this.onNewGame = this.onNewGame.bind(this);
-    this.onPlayerConnected = this.onPlayerConnected.bind(this);
-    this.onPlayerWounded = this.onPlayerWounded.bind(this);
-    this.onPlayerDied = this.onPlayerDied.bind(this);
-    this.onPlayerRevived = this.onPlayerRevived.bind(this);
+    this.onTickRate = this.catchErrors(this.onTickRate);
+    this.onUpdatedA2SInformation = this.catchErrors(this.onUpdatedA2SInformation);
+    this.onNewGame = this.catchErrors(this.onNewGame);
+    this.onPlayerConnected = this.catchErrors(this.onPlayerConnected);
+    this.onPlayerWounded = this.catchErrors(this.onPlayerWounded);
+    this.onPlayerDied = this.catchErrors(this.onPlayerDied);
+    this.onPlayerRevived = this.catchErrors(this.onPlayerRevived);
     this.migrateSteamUsersIntoPlayers = this.migrateSteamUsersIntoPlayers.bind(this);
     this.dropAllForeignKeys = this.dropAllForeignKeys.bind(this);
+  }
+
+  catchErrors(handler) {
+    // Nothing awaits an event handler, so an error in one (a database restart, a deadlock) is an unhandled
+    // rejection, which ends the process.
+    return async (...args) => {
+      try {
+        await handler.apply(this, args);
+      } catch (error) {
+        this.verbose(
+          1,
+          `${handler.name} failed, the event is not saved: ${this.describeError(error)}`
+        );
+      }
+    };
+  }
+
+  describeError(error) {
+    // The message of a Sequelize error can be as short as "Validation error", its parent is the database error.
+    return `${error.name}: ${error.parent?.message || error.message}`;
   }
 
   createModel(name, schema, options = {}) {
@@ -596,20 +616,26 @@ export default class DBLog extends BasePlugin {
   }
 
   async onNewGame(info) {
-    await this.models.Match.update(
-      { endTime: info.time, winner: info.winner },
-      { where: { server: this.options.overrideServerID || this.server.id, endTime: null } }
-    );
+    try {
+      await this.models.Match.update(
+        { endTime: info.time, winner: info.winner },
+        { where: { server: this.options.overrideServerID || this.server.id, endTime: null } }
+      );
 
-    this.match = await this.models.Match.create({
-      server: this.options.overrideServerID || this.server.id,
-      dlc: info.dlc,
-      mapClassname: info.mapClassname,
-      layerClassname: info.layerClassname,
-      map: info.layer ? info.layer.map.name : null,
-      layer: info.layer ? info.layer.name : null,
-      startTime: info.time
-    });
+      this.match = await this.models.Match.create({
+        server: this.options.overrideServerID || this.server.id,
+        dlc: info.dlc,
+        mapClassname: info.mapClassname,
+        layerClassname: info.layerClassname,
+        map: info.layer ? info.layer.map.name : null,
+        layer: info.layer ? info.layer.name : null,
+        startTime: info.time
+      });
+    } catch (error) {
+      // The events of this match do not belong to the previous one.
+      this.match = null;
+      throw error;
+    }
   }
 
   async onPlayerWounded(info) {
@@ -763,6 +789,9 @@ export default class DBLog extends BasePlugin {
   }
 
   async onPlayerConnected(info) {
+    // The player can be missing from the player list, for example when they leave while they join.
+    if (!info.player) return;
+
     await this.models.Player.upsert(
       {
         eosID: info.player.eosID,
