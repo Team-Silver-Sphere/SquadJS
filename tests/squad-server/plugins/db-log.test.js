@@ -565,6 +565,29 @@ describe('EOS ID columns of an existing database', () => {
       }
     });
 
+  for (const [name, queries] of [
+    ['an expression', ['CREATE INDEX `custom` ON `DBLog_Wounds` (substr(`time`, 1, 10))']],
+    [
+      'a generated column',
+      [
+        'ALTER TABLE `DBLog_Wounds` ADD COLUMN `day` TEXT GENERATED ALWAYS AS (substr(`time`, 1, 10))',
+        'CREATE INDEX `custom` ON `DBLog_Wounds` (`day`)'
+      ]
+    ]
+  ])
+    test(`are added to a table with an index on ${name}`, async () => {
+      let plugin = await startPlugin();
+      await plugin.unmount();
+      await removeColumns(plugin);
+      for (const sql of queries) await database.query(sql);
+      for (const starts of [1, 2]) {
+        plugin = await startPlugin();
+        await send('PLAYER_WOUNDED');
+        await plugin.unmount();
+        assert.equal(await plugin.models.Wound.count({ where: { victimEosID: EOS_2 } }), starts);
+      }
+    });
+
   test('are added on Postgres in the schema where a query finds the table', async (t) => {
     // The tables of a role with its own schema are not in "public", where Sequelize looks for them.
     const plugin = await startPlugin();
@@ -576,12 +599,15 @@ describe('EOS ID columns of an existing database', () => {
         calls.push([method, name]);
         return result;
       });
-    mock('describeTable', { id: {} });
     mock('showIndex', []);
     mock('addColumn');
     mock('addIndex');
     t.mock.method(database, 'getDialect', () => 'postgres');
     t.mock.method(database, 'transaction', (run) => run({}));
+    t.mock.method(plugin, 'findColumns', async (name) => {
+      calls.push(['findColumns', name]);
+      return ['id'];
+    });
     t.mock.method(database, 'query', async (sql, { replacements }) =>
       replacements?.table.includes('DBLog_Wounds') ? [table] : []
     );
@@ -589,7 +615,7 @@ describe('EOS ID columns of an existing database', () => {
     plugin.verbose = (level, message) => messages.push(message);
     await plugin.addEosIDColumns();
     assert.deepEqual(calls, [
-      ['describeTable', table],
+      ['findColumns', table],
       ['showIndex', table],
       ['addColumn', table],
       ['addColumn', table],
@@ -603,9 +629,9 @@ describe('EOS ID columns of an existing database', () => {
   function mockPublicTable(t, isHidden) {
     const table = { tableName: 'DBLog_Wounds', schema: 'public' };
     t.mock.method(database, 'getDialect', () => 'postgres');
-    t.mock.method(database.getQueryInterface(), 'describeTable', async () => {
-      throw new Error('No description found for "DBLog_Wounds" table.');
-    });
+    t.mock.method(database.getQueryInterface(), 'showIndex', async () =>
+      assert.fail('no table should be found')
+    );
     t.mock.method(database, 'query', async (sql, { replacements }) =>
       isHidden(sql, replacements) ? [] : [table]
     );
@@ -666,6 +692,14 @@ describe('EOS ID columns of an existing database', () => {
       await send('PLAYER_WOUNDED');
       assert.equal((await plugin.models.Wound.findOne()).victimEosID, EOS_2);
     });
+
+  test('are not added to a missing table, which is an error on MySQL and MariaDB', async (t) => {
+    const plugin = await startPlugin();
+    t.mock.method(database, 'query', async () => {
+      throw databaseError('ER_NO_SUCH_TABLE');
+    });
+    await plugin.addEosIDColumns();
+  });
 
   test('stop the start when the table can not be read', async (t) => {
     const plugin = await startPlugin();

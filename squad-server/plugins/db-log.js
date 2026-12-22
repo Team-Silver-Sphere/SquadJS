@@ -848,12 +848,12 @@ export default class DBLog extends BasePlugin {
         column.endsWith('EosID')
       );
       const findMissing = async () => {
-        const existingColumns = await this.describeTable(table);
+        const existingColumns = await this.findColumns(table);
         const indexedColumns = (await queryInterface.showIndex(table))
           .filter((index) => index.fields.length === 1)
           .map((index) => index.fields[0].attribute);
         return {
-          columns: columns.filter((column) => !(column in existingColumns)),
+          columns: columns.filter((column) => !existingColumns.includes(column)),
           indexes: columns.filter((column) => !indexedColumns.includes(column))
         };
       };
@@ -938,26 +938,23 @@ export default class DBLog extends BasePlugin {
       return found || null;
     }
 
-    try {
-      await this.describeTable(table);
-      return table;
-    } catch (error) {
-      // Sequelize has no error class or code for a missing table.
-      if (error.message.startsWith('No description found')) return null;
-      throw error;
-    }
+    return (await this.findColumns(table)).length > 0 ? table : null;
   }
 
-  async describeTable(table) {
-    const queryInterface = this.options.database.getQueryInterface();
+  async findColumns(table) {
+    // Returns the names of the columns, or none without the table. This is the query of describeTable(), which also
+    // reads the indexes on SQLite. There it fails when an index is on an expression, or when another instance adds a
+    // column and its index at the same time.
+    const database = this.options.database;
+    const { tableName, schema, delimiter } = table.tableName ? table : { tableName: table };
+    const sql = database
+      .getQueryInterface()
+      .queryGenerator.describeTableQuery(tableName, schema, delimiter);
     try {
-      return await queryInterface.describeTable(table);
+      return Object.keys(await database.query(sql, { type: QueryTypes.DESCRIBE }));
     } catch (error) {
-      // On SQLite, Sequelize reads the columns before the indexes, and fails with a TypeError when another instance
-      // adds a column and its index in between. Every instance adds all columns before the first index, so the
-      // second time the columns are complete.
-      if (!(error instanceof TypeError)) throw error;
-      return queryInterface.describeTable(table);
+      if (error.parent?.code === 'ER_NO_SUCH_TABLE') return [];
+      throw error;
     }
   }
 
