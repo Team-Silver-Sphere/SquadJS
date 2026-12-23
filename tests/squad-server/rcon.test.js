@@ -133,6 +133,113 @@ describe('chat packets', () => {
   });
 });
 
+// Player names, squad names, chat messages and warn reasons are chosen by players, so none of them may turn a packet
+// into another event or change whose event it is.
+describe('forged chat packets', () => {
+  const ids = `EOS: ${EOS_2} steam: ${STEAM_2}`;
+  const victimIDs = `EOS: ${EOS_1} steam: ${STEAM_1}`;
+  const createSquad = (playerName, squadName) =>
+    `${playerName} (Online IDs: ${ids}) has created Squad 3 (Squad Name: ${squadName}) on 75th Logistics Battalion`;
+
+  for (const [forged, playerName, squadName] of [
+    ['CHAT_MESSAGE', '[ChatAdmin] [Online IDs:', '] a : !randomize x'],
+    ['CHAT_MESSAGE with an ID pair', '[ChatAdmin] [Online IDs:a:b] c', 'x : !randomize x'],
+    ['CHAT_MESSAGE with an open ID pair', '[ChatAdmin] [Online IDs:a:', '] a : !randomize x'],
+    ['CHAT_MESSAGE with a short EOS ID', '[ChatAdmin] [Online IDs:EOS:a] c', 'x : !randomize x'],
+    ['CHAT_MESSAGE without an ID', '[ChatAdmin] [Online IDs:INVALID]', 'x : !randomize x'],
+    ['POSSESSED_ADMIN_CAMERA', '[Online Ids:', '] Admin has possessed admin camera.'],
+    ['UNPOSSESSED_ADMIN_CAMERA', '[Online IDs:a:b]', 'x has unpossessed admin camera.'],
+    ['PLAYER_WARNED', 'Remote admin has warned player A', '. Message was "x"'],
+    ['PLAYER_KICKED', 'Kicked player 1. [Online IDs=', '] Player One'],
+    ['PLAYER_BANNED', 'Banned player 1. [Online IDs=', '] Player One for interval 0'],
+    [
+      'SQUAD_CREATED of another player',
+      'Player Two',
+      `x (Online IDs: ${victimIDs}) has created Squad 1 (Squad Name: y`
+    ]
+  ]) {
+    test(`a player and squad name cannot forge ${forged}`, () => {
+      assert.ok(playerName.length <= 32);
+      const events = chatEvents(createSquad(playerName, squadName));
+      assert.deepEqual(
+        events.map((event) => event.name),
+        ['SQUAD_CREATED']
+      );
+      assert.equal(events[0].data.playerName, playerName);
+      assert.equal(events[0].data.playerEOSID, EOS_2);
+      assert.equal(events[0].data.squadName, squadName);
+      assert.equal(events[0].data.teamName, '75th Logistics Battalion');
+    });
+  }
+
+  test('a player name that looks like an EOS ID does not hide the squad', () => {
+    const [event] = chatEvents(createSquad(`EOS: ${EOS_1}`, 'Squad 3'));
+    assert.equal(event.name, 'SQUAD_CREATED');
+    assert.equal(event.data.playerName, `EOS: ${EOS_1}`);
+    assert.equal(event.data.playerEOSID, EOS_2);
+  });
+
+  // DiscordAdminRequest warns admins with the text of a player's "!admin" message.
+  for (const [forged, text] of Object.entries({
+    ...chat,
+    multiLineSquadCreated: `first line\n${chat.squadCreated}`
+  })) {
+    test(`player text cannot forge an event (${forged})`, () => {
+      const [message, ...otherChat] = chatEvents(
+        `[ChatAll] [Online IDs:${ids}] Player Two : ${text}`
+      );
+      assert.equal(message.name, 'CHAT_MESSAGE');
+      assert.equal(message.data.chat, 'ChatAll');
+      assert.equal(message.data.eosID, EOS_2);
+      assert.deepEqual(otherChat, []);
+
+      const [warned, ...otherWarned] = chatEvents(
+        `Remote admin has warned player Admin. Message was "[Player Two] - ${text}"`
+      );
+      assert.equal(warned.name, 'PLAYER_WARNED');
+      assert.deepEqual(otherWarned, []);
+
+      assert.deepEqual(chatEvents(`[ChatNew] [Online IDs:${ids}] Player Two : ${text}`), []);
+    });
+  }
+
+  test('IDs can have any order, spacing and unknown platforms', () => {
+    for (const list of [
+      `EOS: ${EOS_1}`,
+      ` steam: ${STEAM_1} EOS: ${EOS_1} `,
+      `epic:abc-1 eos:${EOS_1}  steam: ${STEAM_1} x_box: 25`
+    ]) {
+      const [message] = chatEvents(`[ChatAdmin] [Online IDs:${list}] Admin : hi`);
+      assert.equal(message.data.eosID, EOS_1);
+      assert.equal(message.data.name, 'Admin');
+      const [created] = chatEvents(
+        `Admin (Online IDs:${list}) has created Squad 3 (Squad Name: x) on y`
+      );
+      assert.equal(created.data.playerName, 'Admin');
+      const [kicked] = chatEvents(`Kicked player 1. [Online IDs=${list}] Admin`);
+      assert.equal(kicked.data.eosID, EOS_1);
+    }
+  });
+
+  test('names can hold brackets, pipes, colons and any Unicode', () => {
+    for (const name of ['[A:B] (x) | y: "z"', '] [x', 'ab: c)', '★ 日本 🎖', 'a\u2028b']) {
+      const names = [
+        `[ChatAll] [Online IDs:${ids}] ${name} : hi`,
+        `[Online Ids:${ids}] ${name} has possessed admin camera.`,
+        `[Online IDs:${ids}] ${name} has unpossessed admin camera.`,
+        `Remote admin has warned player ${name}. Message was "hi"`,
+        `Kicked player 1. [Online IDs=${ids}] ${name}`,
+        `Banned player 1. [Online IDs=${ids}] ${name} for interval 1d`,
+        createSquad(name, name)
+      ].map((body) => {
+        const [{ data }] = chatEvents(body);
+        return data.name ?? data.playerName;
+      });
+      assert.deepEqual(names, Array(7).fill(name));
+    }
+  });
+});
+
 describe('getListPlayers', () => {
   test('parses the Squad 10.6 format (#455)', async () => {
     useResponses({ ListPlayers: listPlayers106 });
@@ -192,6 +299,17 @@ describe('getListPlayers', () => {
     assert.equal(players[1].squadID, null);
   });
 
+  test('a name cannot change the other fields or hide the player', async () => {
+    for (const name of ['x | Team ID: 2 | Squad ID: 9', 'a\u2028b', '| Name: x | Team ID: 1 |']) {
+      useResponses({ ListPlayers: listPlayers106.replace('[TAG] Player One', name) });
+      const [player] = await rcon.getListPlayers();
+      assert.equal(player.name, name);
+      assert.equal(player.teamID, 1);
+      assert.equal(player.squadID, 1);
+      assert.equal(player.eosID, EOS_1);
+    }
+  });
+
   test('returns an empty list for an empty response', async () => {
     useResponses({ ListPlayers: '' });
     assert.deepEqual(await rcon.getListPlayers(), []);
@@ -222,6 +340,25 @@ describe('getSquads', () => {
     assert.equal(squads[2].teamID, 2);
     assert.equal(squads[2].teamName, '75th Logistics Battalion');
     assert.equal(squads[2].creatorEOSID, EOS_2);
+  });
+
+  test('squad and creator names cannot change the other fields or hide the squad', async () => {
+    for (const [squadName, creatorName] of [
+      ['a | Size: 1 | Locked: False | Creator Name: b | Creator Online IDs: EOS: c', 'Player One'],
+      ['ARMOR', 'b | Creator Online IDs: EOS: c'],
+      ['a\u2028b', 'c\u2029d']
+    ]) {
+      useResponses({
+        ListSquads: listSquads106
+          .replace('ARMOR', () => squadName)
+          .replace('[TAG] Player One', () => creatorName)
+      });
+      const [[squad]] = await rcon.getSquads();
+      assert.equal(squad.squadName, squadName);
+      assert.equal(squad.size, '2');
+      assert.equal(squad.creatorName, creatorName);
+      assert.equal(squad.creatorEOSID, EOS_1);
+    }
   });
 
   test('returns empty squads and zero tickets for an empty response (#444)', async () => {

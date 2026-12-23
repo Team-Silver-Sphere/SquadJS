@@ -1,3 +1,5 @@
+import { createHash, timingSafeEqual } from 'crypto';
+import EventEmitter from 'events';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
 
@@ -36,6 +38,40 @@ const eventsToBroadcast = [
   'PLAYER_BANNED',
   'SQUAD_CREATED'
 ];
+
+// Properties with such a name are never sent, at any depth. Booleans are: ShowServerInfo has a "Password_b" flag.
+const SECRET_NAME = /password|passphrase|secret|token|private_?key/i;
+const MAX_VALUES = 1000000;
+
+// Copies a value to plain JSON data, which socket.io can always send. Data with circular references, timers or BigInts
+// makes socket.io throw, which ends the process. Objects that hold internal state (emitters such as clients and
+// sockets, and timers) are left out: a timer links to all other timers and what they hold.
+function toPlainData(value) {
+  const parents = [];
+  let count = 0;
+  const json = JSON.stringify(value, function (key, item) {
+    if (++count > MAX_VALUES) throw new Error('The response is too large.');
+    if (SECRET_NAME.test(key) && typeof item !== 'boolean') return undefined;
+    if (typeof item === 'bigint') return item.toString();
+    if (typeof item !== 'object' || item === null) return item;
+    // this[key] is the value before its toJSON() was called
+    if (this[key] instanceof EventEmitter || typeof this[key].hasRef === 'function')
+      return undefined;
+
+    while (parents.length > 0 && parents[parents.length - 1] !== this) parents.pop();
+    if (parents.includes(item)) return '[Circular]';
+    parents.push(item);
+    return item;
+  });
+  return json === undefined ? undefined : JSON.parse(json);
+}
+
+// Compares hashes, so the time does not depend on how much of the token is right.
+function isSameToken(token, expected) {
+  if (typeof token !== typeof expected) return false;
+  const hash = (value) => createHash('sha256').update(String(value)).digest();
+  return timingSafeEqual(hash(token), hash(expected));
+}
 
 export default class SocketIOAPI extends BasePlugin {
   static get description() {
@@ -90,7 +126,7 @@ export default class SocketIOAPI extends BasePlugin {
     });
 
     this.io.use((socket, next) => {
-      if (socket.handshake.auth && socket.handshake.auth.token === this.options.securityToken) {
+      if (isSameToken(socket.handshake.auth?.token, this.options.securityToken)) {
         next();
       } else {
         next(new Error('Invalid token.'));
@@ -101,20 +137,30 @@ export default class SocketIOAPI extends BasePlugin {
       this.verbose(1, 'New Connection Made.');
       this.bindListeners(socket, this.server);
       this.bindListeners(socket, this.server.rcon, 'rcon.');
-      // Events to broadcast
-      for (const eventToBroadcast of eventsToBroadcast) {
-        this.server.on(eventToBroadcast, (...args) => {
-          socket.emit(eventToBroadcast, ...args);
-        });
-      }
     });
+
+    // One listener per event sends it to all clients, so clients leave no listeners behind when they disconnect.
+    this.broadcasters = eventsToBroadcast.map((event) => [
+      event,
+      (...args) => {
+        try {
+          this.io.emit(event, ...args.map(toPlainData));
+        } catch (err) {
+          this.verbose(1, `Failed to send ${event}: ${err.message}`);
+        }
+      }
+    ]);
   }
 
   async mount() {
+    for (const [event, broadcast] of this.broadcasters) this.server.on(event, broadcast);
     this.httpServer.listen(this.options.websocketPort);
   }
 
   async unmount() {
+    for (const [event, broadcast] of this.broadcasters)
+      this.server.removeListener(event, broadcast);
+    this.io.disconnectSockets(true);
     this.httpServer.close();
   }
 
@@ -143,11 +189,24 @@ export default class SocketIOAPI extends BasePlugin {
       'pingSquadJSAPIInterval',
       'pingSquadJSAPI',
       'pingSquadJSAPITimeout',
+      'updatePlayerListRunning',
+      'updatePlayerListPending',
+      'updateSquadListTimeout',
+      'updateSquadListRunning',
+      'updateSquadListPending',
+      // internal steps of watch(), restartRCON() and restartLogParser(), which are not safe to call on their own
+      'runRestartRCON',
+      'runRestartLogParser',
+      'connectRCON',
+      // the parts of updatePlayerList() and updateSquadList() that must not run at the same time
+      'runUpdatePlayerList',
+      'runUpdateSquadList',
       'rcon.constructor',
       'rcon.processChatPacket',
       'rcon._events',
       'rcon._eventsCount',
       'rcon._maxListeners',
+      'rcon.options',
       'rcon.password',
       'rcon.connect',
       'rcon.onData',
@@ -158,32 +217,48 @@ export default class SocketIOAPI extends BasePlugin {
       'rcon.autoReconnectTimeout',
       'rcon.incomingData',
       'rcon.incomingResponse',
-      'rcon.responseCallbackQueue'
+      'rcon.responseCallbackQueue',
+      // the commands that wait for a response
+      'rcon.callbackIds'
     ];
-    for (const key of Object.getOwnPropertyNames(Object.getPrototypeOf(obj))) {
+    // restartRCON() replaces the rcon object, so it is looked up for each call.
+    const target = () => (prefix === 'rcon.' ? this.server.rcon : obj);
+    // The acknowledgement callback, which clients can leave out, is always the last argument.
+    const splitArgs = (args) =>
+      typeof args[args.length - 1] === 'function'
+        ? [args.slice(0, -1), args[args.length - 1]]
+        : [args, () => {}];
+
+    const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(obj));
+    for (const key of methods) {
       if (ignore.includes(`${prefix}${key}`)) continue;
       this.verbose(1, `Setting method listener for ${prefix}${key}...`);
       socket.on(`${prefix}${key}`, async (...rawArgs) => {
-        const args = rawArgs.slice(0, rawArgs.length - 1);
-        const callback = rawArgs[rawArgs.length - 1];
-        this.verbose(1, `Call to ${prefix}${key}(${args.join(', ')})`);
         // socket.io does not handle the promise this listener returns, so an error must be caught here.
         try {
-          const reponse = await obj[key](...args);
-          callback(reponse);
+          const [args, callback] = splitArgs(rawArgs);
+          this.verbose(1, `Call to ${prefix}${key}(${args.join(', ')})`);
+          const reponse = await target()[key](...args);
+          callback(toPlainData(reponse));
         } catch (err) {
-          this.verbose(1, `Call to ${prefix}${key} failed: ${err.message}`);
+          this.verbose(1, `Call to ${prefix}${key} failed: ${err?.message}`);
         }
       });
     }
 
     for (const key of Object.getOwnPropertyNames(obj)) {
-      if (ignore.includes(`${prefix}${key}`)) continue;
+      if (ignore.includes(`${prefix}${key}`) || SECRET_NAME.test(key)) continue;
+      // methods that the constructor binds
+      if (methods.includes(key)) continue;
       this.verbose(1, `Setting properties listener for ${prefix}${key}...`);
-      socket.on(`${prefix}${key}`, (callback) => {
-        this.verbose(1, `Call to ${prefix}${key}...`);
-        const reponse = obj[key];
-        callback(reponse);
+      socket.on(`${prefix}${key}`, (...rawArgs) => {
+        try {
+          const [, callback] = splitArgs(rawArgs);
+          this.verbose(1, `Call to ${prefix}${key}...`);
+          callback(toPlainData(target()[key]));
+        } catch (err) {
+          this.verbose(1, `Call to ${prefix}${key} failed: ${err?.message}`);
+        }
       });
     }
   }

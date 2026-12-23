@@ -154,7 +154,7 @@ describe('DiscordSquadCreated', () => {
   test('logs a squad as text', async () => {
     const { channel } = await mountDiscordPlugin(DiscordSquadCreated, server, { useEmbed: false });
     await emit('SQUAD_CREATED', { ...squad, player: null });
-    assert.match(channel.sent[0], /Player: Unknown\n created Squad 4 : INF/);
+    assert.match(channel.sent[0].content, /Player: Unknown\n created Squad 4 : INF/);
   });
 });
 
@@ -167,8 +167,10 @@ describe('DiscordDebug', () => {
     for (const name of ['😀'.repeat(2500), `a${'😀'.repeat(2500)}`]) {
       channel.sent = [];
       await emit('NEW_GAME', { layer: { name } });
-      assert.ok(channel.sent.every((message) => message.length <= 2000 && message.isWellFormed()));
-      const json = channel.sent.map((message) => message.match(block)[1]).join('');
+      assert.ok(
+        channel.sent.every(({ content }) => content.length <= 2000 && content.isWellFormed())
+      );
+      const json = channel.sent.map(({ content }) => content.match(block)[1]).join('');
       assert.equal(JSON.parse(json).layer.name, name);
     }
   });
@@ -246,6 +248,15 @@ describe('DiscordAdminRequest', () => {
       [EOS_1, EOS_2, EOS_1]
     );
     assert.equal(server.calls[1][2], '[Player One] - help');
+  });
+
+  test('warns admins on one line, also when the player name holds line breaks', async () => {
+    server.players = [player];
+    server.getAdminsWithPermission = () => [EOS_1];
+    await mountDiscordPlugin(DiscordAdminRequest, server, { warnInGameAdmins: true });
+    const name = 'One\nAdminX\u2028y';
+    await emit('CHAT_COMMAND:admin', { ...request, name, player: { ...player, name } });
+    assert.equal(server.calls[0][2], '[One AdminX y] - help');
   });
 
   test('answers the player when the Discord message fails', async () => {

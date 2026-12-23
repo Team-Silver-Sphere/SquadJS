@@ -53,7 +53,11 @@ export default class DiscordDebug extends DiscordBasePlugin {
     const json = JSON.stringify({ ...info, event }, null, 2);
     // A Discord message has at most 2000 characters, 6 of which are the code block. The lookahead keeps
     // characters that take two UTF-16 units, such as emojis, in one piece.
+    // Events contain text written by players, which must not mention anyone.
     for (const part of json.match(/[^]{1,1994}(?![\uDC00-\uDFFF])/g))
-      await this.sendDiscordMessage(`\`\`\`${part}\`\`\``);
+      await this.sendDiscordMessage({
+        content: `\`\`\`${part}\`\`\``,
+        allowedMentions: { parse: [] }
+      });
   }
 }

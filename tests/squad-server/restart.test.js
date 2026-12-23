@@ -118,6 +118,27 @@ describe('restartLogParser', () => {
   });
 });
 
+describe('polling', () => {
+  for (const [method, timer] of [
+    ['updateLayerInformation', 'updateLayerInformationTimeout'],
+    ['updateA2SInformation', 'updateA2SInformationTimeout']
+  ])
+    test(`several ${method}() calls at once leave one timer`, WAITS, async (t) => {
+      const server = createSquadServer(t);
+      await server.connectRCON();
+      const timers = new Set();
+      Object.defineProperty(server, timer, {
+        configurable: true,
+        get: () => [...timers].at(-1),
+        set: (value) => timers.add(value)
+      });
+      await Promise.all([server[method](), server[method](), server[method]()]);
+
+      assert.equal(timers.size, 3);
+      assert.equal([...timers].filter((value) => !value._destroyed).length, 1);
+    });
+});
+
 describe('unwatch', () => {
   const timers = [
     'updatePlayerListTimeout',

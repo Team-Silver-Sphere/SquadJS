@@ -727,6 +727,8 @@ export default class SquadServer extends EventEmitter {
     Logger.verbose('SquadServer', 1, `Updated layer information.`);
 
     if (this.stopped) return;
+    // Another call can have set the timer in the meantime.
+    clearTimeout(this.updateLayerInformationTimeout);
     this.updateLayerInformationTimeout = setTimeout(
       this.updateLayerInformation,
       this.updateLayerInformationInterval
@@ -801,6 +803,8 @@ export default class SquadServer extends EventEmitter {
     Logger.verbose('SquadServer', 1, `Updated server information.`);
 
     if (this.stopped) return;
+    // Another call can have set the timer in the meantime.
+    clearTimeout(this.updateA2SInformationTimeout);
     this.updateA2SInformationTimeout = setTimeout(
       this.updateA2SInformation,
       this.updateA2SInformationInterval
