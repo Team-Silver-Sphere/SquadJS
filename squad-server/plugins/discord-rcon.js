@@ -62,57 +62,104 @@ export default class DiscordRcon extends BasePlugin {
   }
 
   async onMessage(message) {
+    // discord.js does not handle the promise this listener returns, so an error (for example a missing permission to
+    // send messages) must be caught here. An unhandled rejection ends the process.
+    try {
+      await this.runCommand(message);
+    } catch (err) {
+      this.verbose(1, `Failed to handle a message in the RCON console channel: ${err.message}`);
+    }
+  }
+
+  async runCommand(message) {
     // check the author of the message is not a bot and that the channel is the RCON console channel
     if (message.author.bot || message.channel.id !== this.options.channelID) return;
 
-    let command = message.content;
+    let command = message.content.trim();
 
-    // write admin's name into broadcast command if prependAdminNameInBroadcast is enabled
-    if (this.options.prependAdminNameInBroadcast)
-      command = command.replace(
-        /^AdminBroadcast /i,
-        `AdminBroadcast ${message.member.displayName}: `
-      );
+    // images, pins and other messages without text
+    if (command === '') return;
 
     // check the admin has permissions
     if (Object.keys(this.options.permissions).length !== 0) {
-      const commandPrefix = command.match(/([^ ]+)/);
+      const commandPrefix = command.split(/\s/)[0].toLowerCase();
 
       let hasPermission = false;
       for (const [role, allowedCommands] of Object.entries(this.options.permissions)) {
-        if (!message.member.roles.cache.has(role)) continue;
+        if (!message.member?.roles.cache.has(role)) continue;
 
         for (const allowedCommand of allowedCommands)
-          if (commandPrefix[1].toLowerCase() === allowedCommand.toLowerCase()) hasPermission = true;
+          if (commandPrefix === allowedCommand.toLowerCase()) hasPermission = true;
       }
 
       if (!hasPermission) {
         await message.reply('you do not have permission to run that command.');
         return;
       }
+
+      // only the first word was checked, and another line could hold another command
+      if (/[\r\n\v\f\u0085\u2028\u2029]/.test(command)) {
+        await message.reply('please send one command on a single line.');
+        return;
+      }
+    }
+
+    // write admin's name into broadcast command if prependAdminNameInBroadcast is enabled
+    if (this.options.prependAdminNameInBroadcast) {
+      // The message was checked for line breaks above, so the name must not add one.
+      const adminName = (message.member?.displayName ?? message.author.username).replace(
+        /[\r\n\v\f\u0085\u2028\u2029]+/g,
+        ' '
+      );
+      // a function, because "$" has a special meaning in a replacement string
+      command = command.replace(/^AdminBroadcast\s/i, () => `AdminBroadcast ${adminName}: `);
     }
 
     // execute command and print response
-    await this.respondToMessage(message, await this.server.rcon.execute(command));
+    let response;
+    try {
+      response = await this.server.rcon.execute(command);
+    } catch (err) {
+      response = `Failed to run the command: ${err.message}`;
+    }
+    await this.respondToMessage(message, response);
   }
 
   async respondToMessage(message, response) {
-    for (const splitResponse of this.splitLongResponse(response))
-      await message.channel.send(`\`\`\`${splitResponse}\`\`\``);
+    // Responses contain player names. A zero-width space after each backtick keeps them from closing the code block.
+    const safeResponse = response.replace(/`/g, '`\u200b');
+
+    // The line break after the opening backticks keeps Discord from reading the first line as a language name.
+    for (const splitResponse of this.splitLongResponse(safeResponse))
+      await message.channel.send({
+        content: `\`\`\`\n${splitResponse}\`\`\``,
+        allowedMentions: { parse: [] }
+      });
   }
 
   splitLongResponse(response) {
-    const responseMessages = [''];
+    // Discord allows 2000 characters, of which respondToMessage() adds 7.
+    const maxLength = 1993;
+    const responseMessages = [];
+    let current = null;
 
-    for (const line of response.split('\n')) {
-      if (responseMessages[responseMessages.length - 1].length + line.length > 1994) {
-        responseMessages.push(line);
-      } else {
-        responseMessages[responseMessages.length - 1] = `${
-          responseMessages[responseMessages.length - 1]
-        }\n${line}`;
+    for (let line of response.split('\n')) {
+      if (current !== null && current.length + 1 + line.length <= maxLength) {
+        current += `\n${line}`;
+        continue;
       }
+
+      if (current !== null) responseMessages.push(current);
+
+      while (line.length > maxLength) {
+        // do not cut a character made of two code units (such as an emoji) in half
+        const end = /[\uD800-\uDBFF]/.test(line[maxLength - 1]) ? maxLength - 1 : maxLength;
+        responseMessages.push(line.slice(0, end));
+        line = line.slice(end);
+      }
+      current = line;
     }
+    responseMessages.push(current);
 
     return responseMessages;
   }

@@ -74,9 +74,11 @@ export default class DiscordSquadCreated extends DiscordBasePlugin {
         }
       });
     } else {
-      await this.sendDiscordMessage(
-        ` \`\`\`Player: ${playerName}\n created Squad ${info.squadID} : ${info.squadName}\n on ${info.teamName}\`\`\` `
-      );
+      // Player and squad names are written by players, so they must not mention anyone.
+      await this.sendDiscordMessage({
+        content: ` \`\`\`Player: ${playerName}\n created Squad ${info.squadID} : ${info.squadName}\n on ${info.teamName}\`\`\` `,
+        allowedMentions: { parse: [] }
+      });
     }
   }
 }

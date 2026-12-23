@@ -84,7 +84,10 @@ export default class DiscordAdminRequest extends DiscordBasePlugin {
 
     this.onChatCommand = this.catchErrors(this.onChatCommand);
     // When this warning fails, the request must still reach Discord.
-    this.warnAdmin = this.catchErrors((eosID, message) => this.server.rcon.warn(eosID, message));
+    // Player names and messages can hold line breaks, which must not reach the RCON command.
+    this.warnAdmin = this.catchErrors((eosID, message) =>
+      this.server.rcon.warn(eosID, message.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, ' '))
+    );
   }
 
   async mount() {
