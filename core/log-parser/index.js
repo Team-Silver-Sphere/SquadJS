@@ -18,6 +18,7 @@ export default class LogParser extends EventEmitter {
       disconnected: {}, // holding area, cleared on map change.
       players: {}, // persistent data, steamid, controller, suffix.
       session: {}, // old eventstore, nonpersistent data
+      wounds: {}, // the wound of each player who is down, cleared on map change.
       joinRequests: []
     };
 
@@ -84,6 +85,7 @@ export default class LogParser extends EventEmitter {
       delete this.eventStore.disconnected[eosID];
     }
     this.eventStore.session = {};
+    this.eventStore.wounds = {};
   }
 
   getRules() {

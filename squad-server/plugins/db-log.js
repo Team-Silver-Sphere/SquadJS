@@ -2,7 +2,14 @@ import Sequelize from 'sequelize';
 
 import BasePlugin from './base-plugin.js';
 
-const { DataTypes, QueryTypes } = Sequelize;
+const { DataTypes, Op, QueryTypes, UniqueConstraintError } = Sequelize;
+
+const MIGRATION_LOCK_TIMEOUT_SECONDS = 5;
+const MIGRATION_LOCK_ATTEMPTS = 6;
+const MIGRATION_DIALECTS = ['mysql', 'mariadb', 'postgres', 'sqlite'];
+const MIGRATION_BATCH_SIZE = 1000;
+const PLAYER_SAVE_ATTEMPTS = 5;
+const SYNC_ATTEMPTS = 10;
 
 export default class DBLog extends BasePlugin {
   static get description() {
@@ -146,6 +153,20 @@ export default class DBLog extends BasePlugin {
       }
     );
 
+    // A row means that all SteamUsers are in Players. The table exists only in databases with SteamUsers.
+    this.createModel('SteamUserMigration', {
+      id: {
+        type: DataTypes.INTEGER,
+        primaryKey: true,
+        autoIncrement: true
+      },
+      time: {
+        type: DataTypes.DATE,
+        notNull: true,
+        defaultValue: DataTypes.NOW
+      }
+    });
+
     this.createModel(
       'Player',
       {
@@ -199,6 +220,9 @@ export default class DBLog extends BasePlugin {
         victimName: {
           type: DataTypes.STRING
         },
+        victimEosID: {
+          type: DataTypes.STRING
+        },
         victimTeamID: {
           type: DataTypes.INTEGER
         },
@@ -206,6 +230,9 @@ export default class DBLog extends BasePlugin {
           type: DataTypes.INTEGER
         },
         attackerName: {
+          type: DataTypes.STRING
+        },
+        attackerEosID: {
           type: DataTypes.STRING
         },
         attackerTeamID: {
@@ -235,6 +262,12 @@ export default class DBLog extends BasePlugin {
           },
           {
             fields: ['victim']
+          },
+          {
+            fields: ['attackerEosID']
+          },
+          {
+            fields: ['victimEosID']
           }
         ]
       }
@@ -258,6 +291,9 @@ export default class DBLog extends BasePlugin {
         victimName: {
           type: DataTypes.STRING
         },
+        victimEosID: {
+          type: DataTypes.STRING
+        },
         victimTeamID: {
           type: DataTypes.INTEGER
         },
@@ -265,6 +301,9 @@ export default class DBLog extends BasePlugin {
           type: DataTypes.INTEGER
         },
         attackerName: {
+          type: DataTypes.STRING
+        },
+        attackerEosID: {
           type: DataTypes.STRING
         },
         attackerTeamID: {
@@ -292,6 +331,12 @@ export default class DBLog extends BasePlugin {
           },
           {
             fields: ['victim']
+          },
+          {
+            fields: ['attackerEosID']
+          },
+          {
+            fields: ['victimEosID']
           }
         ]
       }
@@ -315,6 +360,9 @@ export default class DBLog extends BasePlugin {
         victimName: {
           type: DataTypes.STRING
         },
+        victimEosID: {
+          type: DataTypes.STRING
+        },
         victimTeamID: {
           type: DataTypes.INTEGER
         },
@@ -322,6 +370,9 @@ export default class DBLog extends BasePlugin {
           type: DataTypes.INTEGER
         },
         attackerName: {
+          type: DataTypes.STRING
+        },
+        attackerEosID: {
           type: DataTypes.STRING
         },
         attackerTeamID: {
@@ -340,6 +391,9 @@ export default class DBLog extends BasePlugin {
           type: DataTypes.BOOLEAN
         },
         reviverName: {
+          type: DataTypes.STRING
+        },
+        reviverEosID: {
           type: DataTypes.STRING
         },
         reviverTeamID: {
@@ -361,6 +415,15 @@ export default class DBLog extends BasePlugin {
           },
           {
             fields: ['reviver']
+          },
+          {
+            fields: ['attackerEosID']
+          },
+          {
+            fields: ['victimEosID']
+          },
+          {
+            fields: ['reviverEosID']
           }
         ]
       }
@@ -463,15 +526,35 @@ export default class DBLog extends BasePlugin {
       onDelete: 'CASCADE'
     });
 
-    this.onTickRate = this.onTickRate.bind(this);
-    this.onUpdatedA2SInformation = this.onUpdatedA2SInformation.bind(this);
-    this.onNewGame = this.onNewGame.bind(this);
-    this.onPlayerConnected = this.onPlayerConnected.bind(this);
-    this.onPlayerWounded = this.onPlayerWounded.bind(this);
-    this.onPlayerDied = this.onPlayerDied.bind(this);
-    this.onPlayerRevived = this.onPlayerRevived.bind(this);
+    this.onTickRate = this.catchErrors(this.onTickRate);
+    this.onUpdatedA2SInformation = this.catchErrors(this.onUpdatedA2SInformation);
+    this.onNewGame = this.catchErrors(this.onNewGame);
+    this.onPlayerConnected = this.catchErrors(this.onPlayerConnected);
+    this.onPlayerWounded = this.catchErrors(this.onPlayerWounded);
+    this.onPlayerDied = this.catchErrors(this.onPlayerDied);
+    this.onPlayerRevived = this.catchErrors(this.onPlayerRevived);
     this.migrateSteamUsersIntoPlayers = this.migrateSteamUsersIntoPlayers.bind(this);
     this.dropAllForeignKeys = this.dropAllForeignKeys.bind(this);
+  }
+
+  catchErrors(handler) {
+    // Nothing awaits an event handler, so an error in one (a database restart, a deadlock) is an unhandled
+    // rejection, which ends the process.
+    return async (...args) => {
+      try {
+        await handler.apply(this, args);
+      } catch (error) {
+        this.verbose(
+          1,
+          `${handler.name} failed, the event is not saved: ${this.describeError(error)}`
+        );
+      }
+    };
+  }
+
+  describeError(error) {
+    // The message of a Sequelize error can be as short as "Validation error", its parent is the database error.
+    return `${error.name}: ${error.parent?.message || error.message}`;
   }
 
   createModel(name, schema, options = {}) {
@@ -487,16 +570,79 @@ export default class DBLog extends BasePlugin {
     return player.steamID ? ['steamID'] : ['eosID'];
   }
 
+  async savePlayer(player, values = {}) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (player.eosID && player.steamID) await this.linkPlayerIDs(player);
+        await this.models.Player.upsert(
+          { eosID: player.eosID, steamID: player.steamID, lastName: player.name, ...values },
+          { conflictFields: this.getPlayerConflictFields(player) }
+        );
+        return;
+      } catch (error) {
+        // Another event or another instance can save the same player between or during these queries.
+        const isConflict = error instanceof UniqueConstraintError || this.isDeadlock(error);
+        if (!isConflict || attempt === PLAYER_SAVE_ATTEMPTS) throw error;
+      }
+    }
+  }
+
+  async linkPlayerIDs({ eosID, steamID }) {
+    // The upsert finds the player by Steam ID. When another row has the EOS ID, it fails on the unique eosID,
+    // or on MySQL and MariaDB, which match a row on any unique column, it can update that row instead.
+    const { Player } = this.models;
+    const row = await Player.findOne({ where: { eosID } });
+    if (!row || row.steamID === steamID) return;
+
+    // The condition on the Steam ID leaves the row alone when another event changed it in the meantime.
+    const where = { id: row.id, steamID: row.steamID };
+    if (!row.steamID) {
+      if (!(await Player.count({ where: { steamID } }))) {
+        await Player.update({ steamID }, { where });
+        return;
+      }
+      // The player has two rows, one for each ID.
+      await Player.update({ lastIP: row.lastIP }, { where: { steamID, lastIP: null } });
+    }
+    // The row stays without its EOS ID, because other tables can reference it. Wounds, deaths and revives
+    // reference the Steam ID, and tables of custom plugins can reference the id. They should not reference the
+    // EOS ID: the database sets such a reference to NULL here.
+    await Player.update({ eosID: null }, { where });
+  }
+
   async prepareToMount() {
-    await this.models.Server.sync();
-    await this.models.Match.sync();
-    await this.models.TickRate.sync();
-    await this.models.PlayerCount.sync();
-    await this.models.SteamUser.sync();
-    await this.models.Player.sync();
-    await this.models.Wound.sync();
-    await this.models.Death.sync();
-    await this.models.Revive.sync();
+    await this.syncTable(this.models.Server);
+    await this.syncTable(this.models.Match);
+    await this.syncTable(this.models.TickRate);
+    await this.syncTable(this.models.PlayerCount);
+    await this.syncTable(this.models.SteamUser);
+    await this.addColumnsAndIndexes();
+    await this.syncTable(this.models.Player);
+    await this.syncTable(this.models.Wound);
+    await this.syncTable(this.models.Death);
+    await this.syncTable(this.models.Revive);
+  }
+
+  async syncTable(model) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await model.sync();
+        return;
+      } catch (error) {
+        // sync() looks for a missing table or index before it creates it. Another instance that starts at the same
+        // time can create it in between, and then the next attempt finds it.
+        if (this.isDuplicateError(error) && attempt < SYNC_ATTEMPTS) continue;
+
+        // sync() adds missing indexes to an existing table, which the database user may not have the right to do. Rows
+        // can be saved without the indexes, but not without the table.
+        if (!this.isPermissionError(error) || error.sql?.startsWith('CREATE TABLE')) throw error;
+        this.verbose(
+          1,
+          `Unable to add indexes to ${model.tableName}: ${error.message}. Continuing without them.`
+        );
+        return;
+      }
+    }
   }
 
   async mount() {
@@ -510,6 +656,7 @@ export default class DBLog extends BasePlugin {
     this.match = await this.models.Match.findOne({
       where: { server: this.options.overrideServerID || this.server.id, endTime: null }
     });
+    if (this.match && this.isOtherLayer(this.match)) await this.closeMissedMatch();
 
     this.server.on('TICK_RATE', this.onTickRate);
     this.server.on('UPDATED_A2S_INFORMATION', this.onUpdatedA2SInformation);
@@ -520,9 +667,37 @@ export default class DBLog extends BasePlugin {
     this.server.on('PLAYER_REVIVED', this.onPlayerRevived);
   }
 
+  isOtherLayer(match) {
+    // Compares only layers in the layer list: the class name from the log and the one from the list are the same
+    // for those. A mod layer can be missing from the list, or be listed under another name.
+    // A new match on the same layer is not noticed. server.matchStartTime does not tell it from a match that is
+    // still running: it is the local clock minus the play time from the server, and startTime comes from the log.
+    // They differ by hours when the log has local times, or when the play time does not count from the map load.
+    const { currentLayer } = this.server;
+    return Boolean(
+      match.layer && currentLayer?.classname && currentLayer.classname !== match.layerClassname
+    );
+  }
+
+  async closeMissedMatch() {
+    // The map changed while SquadJS was not running. The match ended before the current one started. Like at the
+    // first start, events have no match until the next NEW_GAME.
+    const { matchStartTime, currentLayer } = this.server;
+    const endTime = matchStartTime > this.match.startTime ? matchStartTime : new Date();
+    this.verbose(
+      1,
+      `Closing match ${this.match.id} on ${this.match.layerClassname}: the server is now on ${currentLayer.classname}.`
+    );
+    await this.models.Match.update(
+      { endTime },
+      { where: { server: this.options.overrideServerID || this.server.id, endTime: null } }
+    );
+    this.match = null;
+  }
+
   async unmount() {
     this.server.removeListener('TICK_RATE', this.onTickRate);
-    this.server.removeListener('UPDATED_A2S_INFORMATION', this.onTickRate);
+    this.server.removeListener('UPDATED_A2S_INFORMATION', this.onUpdatedA2SInformation);
     this.server.removeListener('NEW_GAME', this.onNewGame);
     this.server.removeListener('PLAYER_CONNECTED', this.onPlayerConnected);
     this.server.removeListener('PLAYER_WOUNDED', this.onPlayerWounded);
@@ -550,45 +725,39 @@ export default class DBLog extends BasePlugin {
   }
 
   async onNewGame(info) {
-    await this.models.Match.update(
-      { endTime: info.time, winner: info.winner },
-      { where: { server: this.options.overrideServerID || this.server.id, endTime: null } }
-    );
+    const { Match } = this.models;
+    const where = { server: this.options.overrideServerID || this.server.id, endTime: null };
+    const matchEnd = { endTime: info.time, winner: info.winner };
+    // The end that the database did not save at an earlier NEW_GAME. That match is still open, and would get the end
+    // time and winner of a later one.
+    const { missedMatchEnd } = this;
+    this.missedMatchEnd = missedMatchEnd || matchEnd;
+    try {
+      // An error here comes up again in the next query, unless the database refuses these values. They must not keep
+      // later matches from being saved.
+      if (missedMatchEnd) await Match.update(missedMatchEnd, { where }).catch(() => {});
+      await Match.update(matchEnd, { where });
+      this.missedMatchEnd = null;
 
-    this.match = await this.models.Match.create({
-      server: this.options.overrideServerID || this.server.id,
-      dlc: info.dlc,
-      mapClassname: info.mapClassname,
-      layerClassname: info.layerClassname,
-      map: info.layer ? info.layer.map.name : null,
-      layer: info.layer ? info.layer.name : null,
-      startTime: info.time
-    });
+      this.match = await Match.create({
+        server: this.options.overrideServerID || this.server.id,
+        dlc: info.dlc,
+        mapClassname: info.mapClassname,
+        layerClassname: info.layerClassname,
+        map: info.layer ? info.layer.map.name : null,
+        layer: info.layer ? info.layer.name : null,
+        startTime: info.time
+      });
+    } catch (error) {
+      // The events of this match do not belong to the previous one.
+      this.match = null;
+      throw error;
+    }
   }
 
   async onPlayerWounded(info) {
-    if (info.attacker)
-      await this.models.Player.upsert(
-        {
-          eosID: info.attacker.eosID,
-          steamID: info.attacker.steamID,
-          lastName: info.attacker.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.attacker)
-        }
-      );
-    if (info.victim)
-      await this.models.Player.upsert(
-        {
-          eosID: info.victim.eosID,
-          steamID: info.victim.steamID,
-          lastName: info.victim.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.victim)
-        }
-      );
+    if (info.attacker) await this.savePlayer(info.attacker);
+    if (info.victim) await this.savePlayer(info.victim);
 
     await this.models.Wound.create({
       server: this.options.overrideServerID || this.server.id,
@@ -596,10 +765,12 @@ export default class DBLog extends BasePlugin {
       time: info.time,
       victim: info.victim ? info.victim.steamID : null,
       victimName: info.victim ? info.victim.name : null,
+      victimEosID: info.victim ? info.victim.eosID : null,
       victimTeamID: info.victim ? info.victim.teamID : null,
       victimSquadID: info.victim ? info.victim.squadID : null,
       attacker: info.attacker ? info.attacker.steamID : null,
       attackerName: info.attacker ? info.attacker.name : null,
+      attackerEosID: info.attacker ? info.attacker.eosID : null,
       attackerTeamID: info.attacker ? info.attacker.teamID : null,
       attackerSquadID: info.attacker ? info.attacker.squadID : null,
       damage: info.damage,
@@ -609,28 +780,8 @@ export default class DBLog extends BasePlugin {
   }
 
   async onPlayerDied(info) {
-    if (info.attacker)
-      await this.models.Player.upsert(
-        {
-          eosID: info.attacker.eosID,
-          steamID: info.attacker.steamID,
-          lastName: info.attacker.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.attacker)
-        }
-      );
-    if (info.victim)
-      await this.models.Player.upsert(
-        {
-          eosID: info.victim.eosID,
-          steamID: info.victim.steamID,
-          lastName: info.victim.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.victim)
-        }
-      );
+    if (info.attacker) await this.savePlayer(info.attacker);
+    if (info.victim) await this.savePlayer(info.victim);
 
     await this.models.Death.create({
       server: this.options.overrideServerID || this.server.id,
@@ -639,10 +790,12 @@ export default class DBLog extends BasePlugin {
       woundTime: info.woundTime,
       victim: info.victim ? info.victim.steamID : null,
       victimName: info.victim ? info.victim.name : null,
+      victimEosID: info.victim ? info.victim.eosID : null,
       victimTeamID: info.victim ? info.victim.teamID : null,
       victimSquadID: info.victim ? info.victim.squadID : null,
       attacker: info.attacker ? info.attacker.steamID : null,
       attackerName: info.attacker ? info.attacker.name : null,
+      attackerEosID: info.attacker ? info.attacker.eosID : null,
       attackerTeamID: info.attacker ? info.attacker.teamID : null,
       attackerSquadID: info.attacker ? info.attacker.squadID : null,
       damage: info.damage,
@@ -652,39 +805,9 @@ export default class DBLog extends BasePlugin {
   }
 
   async onPlayerRevived(info) {
-    if (info.attacker)
-      await this.models.Player.upsert(
-        {
-          eosID: info.attacker.eosID,
-          steamID: info.attacker.steamID,
-          lastName: info.attacker.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.attacker)
-        }
-      );
-    if (info.victim)
-      await this.models.Player.upsert(
-        {
-          eosID: info.victim.eosID,
-          steamID: info.victim.steamID,
-          lastName: info.victim.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.victim)
-        }
-      );
-    if (info.reviver)
-      await this.models.Player.upsert(
-        {
-          eosID: info.reviver.eosID,
-          steamID: info.reviver.steamID,
-          lastName: info.reviver.name
-        },
-        {
-          conflictFields: this.getPlayerConflictFields(info.reviver)
-        }
-      );
+    if (info.attacker) await this.savePlayer(info.attacker);
+    if (info.victim) await this.savePlayer(info.victim);
+    if (info.reviver) await this.savePlayer(info.reviver);
 
     await this.models.Revive.create({
       server: this.options.overrideServerID || this.server.id,
@@ -693,10 +816,12 @@ export default class DBLog extends BasePlugin {
       woundTime: info.woundTime,
       victim: info.victim ? info.victim.steamID : null,
       victimName: info.victim ? info.victim.name : null,
+      victimEosID: info.victim ? info.victim.eosID : null,
       victimTeamID: info.victim ? info.victim.teamID : null,
       victimSquadID: info.victim ? info.victim.squadID : null,
       attacker: info.attacker ? info.attacker.steamID : null,
       attackerName: info.attacker ? info.attacker.name : null,
+      attackerEosID: info.attacker ? info.attacker.eosID : null,
       attackerTeamID: info.attacker ? info.attacker.teamID : null,
       attackerSquadID: info.attacker ? info.attacker.squadID : null,
       damage: info.damage,
@@ -704,98 +829,446 @@ export default class DBLog extends BasePlugin {
       teamkill: info.teamkill,
       reviver: info.reviver ? info.reviver.steamID : null,
       reviverName: info.reviver ? info.reviver.name : null,
+      reviverEosID: info.reviver ? info.reviver.eosID : null,
       reviverTeamID: info.reviver ? info.reviver.teamID : null,
       reviverSquadID: info.reviver ? info.reviver.squadID : null
     });
   }
 
   async onPlayerConnected(info) {
-    await this.models.Player.upsert(
-      {
-        eosID: info.player.eosID,
-        steamID: info.player.steamID,
-        lastName: info.player.name,
-        lastIP: info.ip
-      },
-      {
-        conflictFields: this.getPlayerConflictFields(info.player)
+    // The player can be missing from the player list, for example when they leave while they join.
+    if (!info.player) return;
+
+    await this.savePlayer(info.player, { lastIP: info.ip });
+  }
+
+  async addColumnsAndIndexes() {
+    // Tables created before the EOS ID columns existed get them here, because sync() does not add missing columns.
+    // It adds missing indexes, but waits for a lock without a limit, so they are added here too.
+    const queryInterface = this.options.database.getQueryInterface();
+    // Only on Postgres, names that differ just in upper and lower case are different columns.
+    const isPostgres = this.options.database.getDialect() === 'postgres';
+    const toKey = (column) => (isPostgres ? column : column.toLowerCase());
+
+    for (const modelName of ['Player', 'Wound', 'Death', 'Revive']) {
+      const model = this.models[modelName];
+      const { tableName } = model;
+      const table = await this.findTable(model);
+      if (!table) continue;
+
+      const columns = Object.keys(model.tableAttributes).filter((column) =>
+        column.endsWith('EosID')
+      );
+      const findMissing = async () => {
+        const existingColumns = (await this.findColumns(table)).map(toKey);
+        // By name, like sync() does it.
+        const existingIndexes = (await queryInterface.showIndex(table)).map((index) => index.name);
+        return {
+          columns: columns.filter((column) => !existingColumns.includes(toKey(column))),
+          indexes: model._indexes.filter((index) => !existingIndexes.includes(index.name))
+        };
+      };
+
+      const missing = await findMissing();
+      if (missing.columns.length === 0 && missing.indexes.length === 0) continue;
+
+      this.verbose(
+        1,
+        `Adding columns and indexes to ${tableName}. Indexing existing rows can take a while on a large table.`
+      );
+
+      try {
+        for (const column of missing.columns)
+          await this.runMigrationStep(
+            tableName,
+            (options) =>
+              queryInterface.addColumn(table, column, model.tableAttributes[column], options),
+            async () => !(await findMissing()).columns.includes(column)
+          );
+        for (const index of missing.indexes)
+          await this.runMigrationStep(
+            tableName,
+            (options) => queryInterface.addIndex(table, { ...options, ...index }),
+            async () => !(await findMissing()).indexes.includes(index)
+          );
+      } catch (error) {
+        if (this.isPermissionError(error)) {
+          // The database user can have the right to save rows, but not to change the table. Without the missing
+          // columns in the model, rows are saved like in older versions. syncTable() reports missing indexes.
+          const { columns: missingColumns } = await findMissing();
+          for (const column of missingColumns) model.removeAttribute(column);
+          if (missingColumns.length > 0)
+            this.verbose(
+              1,
+              `Unable to add EOS ID columns to ${tableName}: ${error.message}. No EOS IDs are saved in this table.`
+            );
+          continue;
+        }
+        if (this.isLockError(error))
+          this.verbose(
+            1,
+            `Unable to add columns and indexes to ${tableName}: another query held a lock on the table in ` +
+              `${MIGRATION_LOCK_ATTEMPTS} attempts of ${MIGRATION_LOCK_TIMEOUT_SECONDS} seconds. Restart SquadJS to try again.`
+          );
+        else this.verbose(1, `Unable to add columns and indexes to ${tableName}: ${error.message}`);
+        throw error;
       }
+
+      this.verbose(1, `Added columns and indexes to ${tableName}.`);
+    }
+  }
+
+  async findTable(model) {
+    // Returns the existing table that sync() uses, for the methods of the query interface, or null without one.
+    // tableExists() alone is not enough: it finds no table with the Sequelize option "schema" on MariaDB and SQLite,
+    // and on Postgres it looks only in the schema "public", while a query finds a table in every schema of the
+    // search_path.
+    const database = this.options.database;
+    const queryInterface = database.getQueryInterface();
+    const table = model.getTableName();
+
+    if (database.getDialect() === 'postgres') {
+      // When tableExists() is false, sync() creates the table in the first schema of the search_path. A later schema
+      // can have the tables of another role, which this role may not read or change.
+      const [found] = await database.query(
+        'SELECT c.relname AS "tableName", n.nspname AS "schema" FROM pg_class c ' +
+          'JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass(:table) ' +
+          "AND has_any_column_privilege(c.oid, 'SELECT') AND (:exists OR n.nspname = current_schema())",
+        {
+          replacements: {
+            table: queryInterface.queryGenerator.quoteTable(table),
+            exists: await queryInterface.tableExists(table)
+          },
+          type: QueryTypes.SELECT
+        }
+      );
+      return found || null;
+    }
+
+    return (await this.findColumns(table)).length > 0 ? table : null;
+  }
+
+  async findColumns(table) {
+    // Returns the names of the columns, or none without the table. This is the query of describeTable(), which also
+    // reads the indexes on SQLite. There it fails when an index is on an expression, or when another instance adds a
+    // column and its index at the same time.
+    const database = this.options.database;
+    const { tableName, schema, delimiter } = table.tableName ? table : { tableName: table };
+    const sql = database
+      .getQueryInterface()
+      .queryGenerator.describeTableQuery(tableName, schema, delimiter);
+    try {
+      return Object.keys(await database.query(sql, { type: QueryTypes.DESCRIBE }));
+    } catch (error) {
+      if (error.parent?.code === 'ER_NO_SUCH_TABLE') return [];
+      throw error;
+    }
+  }
+
+  async runMigrationStep(tableName, step, isDone) {
+    await this.repeatOnLockError(tableName, () => this.runWithLockTimeout(step), isDone);
+  }
+
+  async repeatOnLockError(tableName, step, isDone) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await step();
+        return;
+      } catch (error) {
+        // Several SquadJS instances can share one database and start at the same time, so a step that fails
+        // because another instance already did it counts as done.
+        if (await isDone()) {
+          this.verbose(1, `${tableName} was changed by another instance: ${error.message}`);
+          return;
+        }
+        if (!this.isLockError(error) || attempt === MIGRATION_LOCK_ATTEMPTS) throw error;
+        this.verbose(
+          1,
+          `Another query holds a lock on ${tableName} (attempt ${attempt} of ${MIGRATION_LOCK_ATTEMPTS}): ${error.message}`
+        );
+      }
+    }
+  }
+
+  async runWithLockTimeout(step) {
+    // ALTER TABLE waits for a lock that a long query on the table can hold, and while it waits, new queries on
+    // the table wait behind it. A short limit with several attempts keeps that wait short for other instances.
+    const database = this.options.database;
+    const dialect = database.getDialect();
+
+    if (dialect === 'postgres')
+      return database.transaction(async (transaction) => {
+        // SET LOCAL ends with the transaction.
+        await database.query(`SET LOCAL lock_timeout = '${MIGRATION_LOCK_TIMEOUT_SECONDS}s'`, {
+          transaction
+        });
+        await step({ transaction });
+      });
+
+    if (dialect === 'mysql' || dialect === 'mariadb')
+      return database.transaction(async (transaction) => {
+        // lock_wait_timeout is a session variable, so the transaction keeps the step on one connection, and the
+        // previous value goes back before the connection returns to the pool.
+        const [{ previous }] = await database.query(
+          'SELECT @@SESSION.lock_wait_timeout AS previous',
+          { transaction, type: QueryTypes.SELECT }
+        );
+        await database.query(`SET SESSION lock_wait_timeout = ${MIGRATION_LOCK_TIMEOUT_SECONDS}`, {
+          transaction
+        });
+        try {
+          await step({ transaction });
+        } finally {
+          await database
+            .query(`SET SESSION lock_wait_timeout = ${Number(previous)}`, { transaction })
+            .catch((error) =>
+              this.verbose(1, `Unable to reset lock_wait_timeout: ${error.message}`)
+            );
+        }
+      });
+
+    return step({});
+  }
+
+  isLockError(error) {
+    // ER_LOCK_WAIT_TIMEOUT on MySQL and MariaDB, lock_not_available (55P03) on Postgres.
+    const code = error.parent && error.parent.code;
+    return code === 'ER_LOCK_WAIT_TIMEOUT' || code === '55P03' || this.isDeadlock(error);
+  }
+
+  isDeadlock(error) {
+    // ER_LOCK_DEADLOCK on MySQL and MariaDB, deadlock_detected (40P01) on Postgres.
+    const code = error.parent && error.parent.code;
+    return code === 'ER_LOCK_DEADLOCK' || code === '40P01';
+  }
+
+  isDuplicateError(error) {
+    // Postgres has duplicate_table (42P07, also for an index), duplicate_object (42710) or a unique_violation (23505)
+    // in a system table. SQLite has only the message.
+    const { code, message } = error.parent || error;
+    return (
+      ['ER_DUP_KEYNAME', 'ER_TABLE_EXISTS_ERROR', '42P07', '42710', '23505'].includes(code) ||
+      message.endsWith(' already exists')
     );
+  }
+
+  isPermissionError(error) {
+    // ER_TABLEACCESS_DENIED_ERROR on MySQL and MariaDB, insufficient_privilege (42501) on Postgres.
+    const code = error.parent && error.parent.code;
+    return code === 'ER_TABLEACCESS_DENIED_ERROR' || code === '42501';
   }
 
   async migrateSteamUsersIntoPlayers() {
-    try {
-      const steamUsersCount = await this.models.SteamUser.count();
-      const playersCount = await this.models.Player.count();
-
-      if (steamUsersCount === 0) {
-        this.verbose(1, `Skipping migration from SteamUsers to Players: there are no SteamUsers.`);
-        return;
-      }
-
-      if (steamUsersCount < playersCount) {
+    // Old versions saved players in SteamUsers, and wounds, deaths and revives referenced that table. Every step
+    // can run again, so a migration that stops halfway continues at the next start. SteamUsers itself is kept.
+    const dialect = this.options.database.getDialect();
+    // With the Sequelize option "schema", getTableName() returns an object. Sequelize finds the foreign keys of
+    // such a table only on Postgres.
+    const hasSchema = typeof this.models.SteamUser.getTableName() !== 'string';
+    if (!MIGRATION_DIALECTS.includes(dialect) || (hasSchema && dialect !== 'postgres')) {
+      if (await this.models.SteamUser.count())
         this.verbose(
           1,
-          `Skipping migration from SteamUsers to Players due to a previous successful migration.`
+          `Unable to migrate SteamUsers to Players: this is not supported on ${dialect}${
+            hasSchema ? ' with a schema' : ''
+          }. Nothing was changed.`
         );
-        return;
-      }
-
-      await this.dropAllForeignKeys();
-
-      const steamUsers = (await this.models.SteamUser.findAll()).map((u) => u.dataValues);
-      await this.models.Player.bulkCreate(steamUsers);
-
-      this.verbose(1, `Migration from SteamUsers to Players successful`);
-    } catch (error) {
-      this.verbose(1, `Error during Migration from SteamUsers to Players: ${error}`);
+      return;
     }
+
+    // One part can fail at every start, for example when the database user may not change the tables. The other
+    // part does not need it.
+    const run = async (part, problem) => {
+      try {
+        return await part();
+      } catch (error) {
+        this.verbose(
+          1,
+          `Unable to migrate SteamUsers to Players: ${this.describeError(error)}. ` +
+            `No data is lost, but ${problem} until the migration succeeds. Restart SquadJS to try again.`
+        );
+        return null;
+      }
+    };
+    const copiedUsers = await run(
+      () => this.copySteamUsersIntoPlayers(),
+      'players can be missing in Players'
+    );
+    const removedForeignKeys = await run(
+      () => this.dropAllForeignKeys(),
+      'events of new players may not be saved'
+    );
+    if (copiedUsers === null || removedForeignKeys === null) return;
+
+    this.verbose(
+      1,
+      copiedUsers || removedForeignKeys
+        ? `Migration from SteamUsers to Players successful: copied ${copiedUsers} users and removed ${removedForeignKeys} foreign keys.`
+        : 'Skipping migration from SteamUsers to Players: there is nothing to migrate.'
+    );
+  }
+
+  async copySteamUsersIntoPlayers() {
+    // Returns the number of copied users. After a complete copy a user who is not in Players was deleted there on
+    // purpose, so they are not copied again. Without the table that remembers this, for example because the database
+    // user may not create it, nobody is copied, and a missing user is reported.
+    const { SteamUser, SteamUserMigration, Player } = this.models;
+    if (!(await SteamUser.count())) return 0;
+    let tableError = null;
+    try {
+      await this.runMigrationStep(
+        SteamUserMigration.tableName,
+        (options) => SteamUserMigration.sync(options),
+        async () => Boolean(await this.findTable(SteamUserMigration))
+      );
+      if (await SteamUserMigration.count()) return 0;
+    } catch (error) {
+      tableError = error;
+    }
+
+    let copied = 0;
+    // On SQLite a user can have no Steam ID. NULL is not greater than '', so such a row is left out.
+    let lastSteamID = '';
+
+    for (;;) {
+      const users = await SteamUser.findAll({
+        where: { steamID: { [Op.gt]: lastSteamID } },
+        order: ['steamID'],
+        limit: MIGRATION_BATCH_SIZE,
+        raw: true
+      });
+      if (users.length === 0) break;
+      lastSteamID = users[users.length - 1].steamID;
+
+      const findMissing = async () => {
+        const players = await Player.findAll({
+          attributes: ['steamID'],
+          where: { steamID: users.map((user) => user.steamID) },
+          raw: true
+        });
+        const steamIDs = new Set(players.map((player) => player.steamID));
+        return users.filter((user) => !steamIDs.has(user.steamID));
+      };
+
+      const missing = await findMissing();
+      if (missing.length === 0) continue;
+      if (tableError) throw tableError;
+
+      // Another instance can copy the same users at the same time. MySQL and MariaDB also ignore other errors
+      // here, so check the result.
+      await this.repeatOnLockError(
+        Player.tableName,
+        () => Player.bulkCreate(missing, { ignoreDuplicates: true }),
+        async () => (await findMissing()).length === 0
+      );
+      const failed = await findMissing();
+      if (failed.length > 0) throw new Error(`${failed.length} users could not be copied`);
+      copied += missing.length;
+    }
+
+    if (!tableError) await SteamUserMigration.create();
+    return copied;
   }
 
   async dropAllForeignKeys() {
-    this.verbose(
-      1,
-      `Starting to drop constraints on DB: ${this.options.database.config.database} related to DBLog_SteamUsers deptecated table.`
-    );
-    for (const modelName in this.models) {
-      const model = this.models[modelName];
-      const tableName = model.tableName;
+    // Removes the foreign keys to SteamUsers, which block the events of players that are not in that table. Custom
+    // plugins that extend this one can have more tables with such a key.
+    const queryInterface = this.options.database.getQueryInterface();
+    let dropped = 0;
 
-      try {
-        const result = await this.options.database.query(
-          `SELECT * FROM information_schema.key_column_usage WHERE referenced_table_name IS NOT NULL AND table_schema = '${this.options.database.config.database}' AND table_name = '${tableName}';`,
-          { type: QueryTypes.SELECT }
-        );
+    for (const model of Object.values(this.models)) {
+      const { tableName } = model;
+      const foreignKeys = await this.findSteamUserForeignKeys(model);
+      if (foreignKeys.length === 0) continue;
 
-        for (const r of result) {
-          if (r.REFERENCED_TABLE_NAME === 'DBLog_SteamUsers') {
-            this.verbose(
-              1,
-              `Found constraint ${r.COLUMN_NAME} on table ${tableName}, referencing ${r.REFERENCED_COLUMN_NAME} on ${r.REFERENCED_TABLE_NAME}`
-            );
-
-            await this.options.database
-              .query(`ALTER TABLE ${tableName} DROP FOREIGN KEY ${r.CONSTRAINT_NAME}`, {
-                type: QueryTypes.RAW
-              })
-              .then(() => {
-                this.verbose(1, `Dropped foreign key ${r.COLUMN_NAME} on table ${tableName}`);
-              })
-              .catch((e) => {
-                this.verbose(
-                  1,
-                  `Error dropping foreign key ${r.COLUMN_NAME} on table ${tableName}:`,
-                  e
-                );
-              });
-          }
-        }
-      } catch (error) {
-        this.verbose(1, `Error dropping foreign keys for table ${tableName}:`, error);
-      } finally {
-        model.sync();
+      if (this.options.database.getDialect() === 'sqlite') {
+        await this.dropSQLiteForeignKeys(model);
+      } else {
+        for (const { constraintName } of foreignKeys)
+          await this.runMigrationStep(
+            tableName,
+            (options) =>
+              queryInterface.removeConstraint(model.getTableName(), constraintName, options),
+            async () =>
+              !(
+                await this.findSteamUserForeignKeys(model)
+              ).some((key) => key.constraintName === constraintName)
+          );
       }
+      dropped += foreignKeys.length;
     }
-    await this.models.Player.sync();
+
+    return dropped;
+  }
+
+  async findSteamUserForeignKeys(model, options) {
+    const database = this.options.database;
+    const queryInterface = database.getQueryInterface();
+    const { SteamUser } = this.models;
+
+    if (database.getDialect() === 'postgres') {
+      // getForeignKeyReferencesForTable() goes by names only, so it mixes up tables and foreign keys that have the
+      // same names in several schemas, for example of another SquadJS instance.
+      const quote = (table) => queryInterface.queryGenerator.quoteTable(table.getTableName());
+      return database.query(
+        `SELECT conname AS "constraintName" FROM pg_constraint WHERE contype = 'f' ` +
+          'AND conrelid = to_regclass(:table) AND confrelid = to_regclass(:steamUsers)',
+        {
+          replacements: { table: quote(model), steamUsers: quote(SteamUser) },
+          type: QueryTypes.SELECT
+        }
+      );
+    }
+
+    const foreignKeys = await queryInterface.getForeignKeyReferencesForTable(
+      model.getTableName(),
+      options
+    );
+    return foreignKeys.filter(
+      (key) => key.referencedTableName.toLowerCase() === SteamUser.tableName.toLowerCase()
+    );
+  }
+
+  async dropSQLiteForeignKeys(model) {
+    // SQLite has no statement for this. Changing the table definition is the documented way to do it without
+    // copying the table (https://sqlite.org/lang_altertable.html#otheralter).
+    const database = this.options.database;
+    const { tableName } = model;
+    // The foreign key of a column, as Sequelize writes it, or of the table, as other tools write it.
+    const foreignKey = new RegExp(
+      '(,\\s*(CONSTRAINT \\S+ )?FOREIGN KEY ?\\([^)]*\\))? REFERENCES ' +
+        `[\`"]${this.models.SteamUser.tableName}[\`"] ?\\([^)]*\\)` +
+        '( ON (DELETE|UPDATE) (CASCADE|RESTRICT|SET NULL|SET DEFAULT|NO ACTION))*',
+      'g'
+    );
+
+    // EXCLUSIVE waits for other programs that read the file before it starts. With IMMEDIATE the commit waits, and
+    // when that fails, Sequelize leaves the transaction and its lock open.
+    await database.transaction({ type: 'EXCLUSIVE' }, async (transaction) => {
+      const [version] = await database.query('PRAGMA schema_version', {
+        transaction,
+        type: QueryTypes.SELECT
+      });
+      const [table] = await database.query(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = :tableName",
+        { replacements: { tableName }, transaction, type: QueryTypes.SELECT }
+      );
+      await database.query('PRAGMA writable_schema = ON', { transaction });
+      try {
+        await database.query(
+          "UPDATE sqlite_master SET sql = :sql WHERE type = 'table' AND name = :tableName",
+          { replacements: { sql: table.sql.replace(foreignKey, ''), tableName }, transaction }
+        );
+        // Makes every connection read the new definition.
+        await database.query(`PRAGMA schema_version = ${version.schema_version + 1}`, {
+          transaction
+        });
+      } finally {
+        await database.query('PRAGMA writable_schema = OFF', { transaction });
+      }
+      // Reads the new definition before the commit. An error here keeps the old one.
+      if ((await this.findSteamUserForeignKeys(model, { transaction })).length > 0)
+        throw new Error(`the foreign keys of ${tableName} have an unknown format`);
+    });
   }
 }
