@@ -78,8 +78,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
           releases=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select((.draft or .prerelease) | not) | .tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))')
+          if [ "$PRERELEASE" != true ] && ! grep -qxF "$TAG" <<<"$releases"; then
+            echo "::warning::$TAG is not in the list of releases, so only the image with the full version is published. Run this again later."
+          fi
           is_newest() { [ "$(grep "^v$1" <<<"$releases" | sort -V | tail -n 1)" = "$TAG" ] && echo true || echo false; }
           version=${TAG#v}
           {

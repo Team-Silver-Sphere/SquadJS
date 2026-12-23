@@ -42,7 +42,7 @@ echo 'Reads the config from /data.'
 [ "$(docker image inspect --format '{{index .Config.Entrypoint 0}}' "$image")" = tini ] || { echo 'Not started by tini.'; exit 1; }
 
 # No config, secrets or development files are in the image, and it does not run as root.
-run --platform "$platform" --entrypoint sh "$image" -ec '
+run --platform "$platform" --entrypoint sh "$image" -exc '
   test "$(id -u)" != 0
   test ! -e /app/config.json
   test ! -e /app/.git

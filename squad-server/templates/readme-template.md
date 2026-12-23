@@ -59,7 +59,7 @@ The image [`werewolfboy13/squadjs`](https://hub.docker.com/r/werewolfboy13/squad
    ```
 4. Start SquadJS by running `docker compose up -d`. To see its output, run `docker compose logs -f`.
 
-After a change in `config.json`, run `docker compose restart`.
+After a change in `config.json`, run `docker compose restart`. After a change in `compose.yaml`, run `docker compose up -d`.
 
 To update, run `docker compose pull` and then `docker compose up -d`. The tag `5` gets all 5.x releases. Use a full version, such as `5.1.0`, to choose when to update.
 
