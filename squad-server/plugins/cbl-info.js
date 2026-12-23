@@ -1,5 +1,5 @@
 // improved CBL info to show SteamID and EOS ID
-import { request, gql } from 'graphql-request';
+import { rawRequest, gql } from 'graphql-request';
 import DiscordBasePlugin from './discord-base-plugin.js';
 
 export default class CBLInfo extends DiscordBasePlugin {
@@ -53,7 +53,7 @@ export default class CBLInfo extends DiscordBasePlugin {
       const { steamID, eosID } = info.player;
       const id = steamID || eosID;
 
-      const data = await request(
+      const { data, body } = await rawRequest(
         'https://communitybanlist.com/graphql',
         gql`
           query Search($id: String!) {
@@ -86,6 +86,8 @@ export default class CBLInfo extends DiscordBasePlugin {
         `,
         { id }
       );
+
+      if (!data) throw new Error(`The Community Ban List sent an answer without data: ${body}`);
 
       if (!data.steamUser) {
         this.verbose(

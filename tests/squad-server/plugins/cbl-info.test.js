@@ -75,15 +75,19 @@ describe('CBLInfo', () => {
   });
 
   test('does not post a player below the threshold', async (t) => {
-    fakeCBL(t, { data: { steamUser: { ...steamUser, reputationPoints: 5 } } });
+    const requests = fakeCBL(t, { data: { steamUser: { ...steamUser, reputationPoints: 5 } } });
     const { channel } = await mountDiscordPlugin(CBLInfo, server, { threshold: 6 });
+    const logs = recordLogs(t);
     await connect();
+    assert.equal(requests.length, 1);
     assert.equal(channel.sent.length, 0);
+    assert.deepEqual(logs, []);
   });
 
-  for (const [name, body, status] of [
-    ['an HTTP error', { message: 'down' }, 503],
-    ['a GraphQL error', { errors: [{ message: 'bad query' }] }, 200]
+  for (const [name, body, status, error] of [
+    ['an HTTP error', { message: 'down' }, 503, /503/],
+    ['a GraphQL error', { errors: [{ message: 'bad query' }] }, 200, /bad query/],
+    ['an answer without data', { message: 'maintenance' }, 200, /without data: .*maintenance/]
   ])
     test(`logs ${name}`, async (t) => {
       fakeCBL(t, body, status);
@@ -93,5 +97,6 @@ describe('CBLInfo', () => {
       assert.equal(channel.sent.length, 0);
       assert.equal(logs.length, 1);
       assert.match(logs[0].message, /Failed to fetch Community Ban List data/);
+      assert.match(logs[0].extras[0].message, error);
     });
 });

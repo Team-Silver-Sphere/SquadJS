@@ -11,6 +11,7 @@
     "graphql-request": "^7.4.0",
     "mariadb": "^3.5.6",
     "mysql2": "~3.25.0",
+    "node-fetch": "^2.7.0",
     "pg": "^8.5.1",
     "pg-hstore": "^2.3.3",
     "sequelize": "^6.3.5",
