@@ -29,8 +29,8 @@ SquadJS relies on being able to access the Squad server log directory in order t
 
 #### Prerequisites
 * Git
-* [Node.js](https://nodejs.org/en/) (20.x or newer) - [Download](https://nodejs.org/en/)
-* [Yarn](https://yarnpkg.com/) (Version 1.22.0+) - [Download](https://classic.yarnpkg.com/en/docs/install)
+* [Node.js](https://nodejs.org/en/) (24.x or newer, 26.x recommended) - [Download](https://nodejs.org/en/download)
+* [Yarn](https://yarnpkg.com/) (Version 1, 1.22.0 or newer) - Install it by running `npm install --global yarn` in your terminal
 * Some plugins may have additional requirements.
 
 #### Installation
