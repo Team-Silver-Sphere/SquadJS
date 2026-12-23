@@ -201,6 +201,13 @@ describe('NEW_GAME', () => {
     assert.equal(data.layerClassname, 'Harju_AAS_v3');
   });
 
+  test('a map plugin with another layer folder uses the plugin folder too', async () => {
+    const data = only(await parseLines(parser, lines.newGameMapPluginLayers));
+    assert.equal(data.dlc, 'OskilRiver');
+    assert.equal(data.mapClassname, 'OskilRiver');
+    assert.equal(data.layerClassname, 'OskilRiver_Skirmish_v1');
+  });
+
   test('clears session data and players who disconnected', async () => {
     await parseLines(parser, lines.playerConnected, lines.playerDisconnected, lines.playerWounded);
     assert.ok(parser.eventStore.players[EOS_1]);
