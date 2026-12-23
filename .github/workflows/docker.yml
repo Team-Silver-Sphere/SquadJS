@@ -7,10 +7,15 @@ on:
       - .github/scripts/check-docker-image.sh
       - .github/workflows/docker.yml
       - Dockerfile
-      - '**/package.json'
+      - assets/**
+      - core/**
+      - index.js
+      - package.json
+      - squad-server/**
       - yarn.lock
   release:
-    types: [published]
+    # "released" also covers a pre-release that becomes a release.
+    types: [published, released]
 
 permissions:
   contents: read
@@ -26,7 +31,11 @@ env:
 jobs:
   image:
     name: ${{ github.event_name == 'release' && 'Build and publish' || 'Build' }}
-    if: github.event_name != 'release' || github.repository == 'Team-Silver-Sphere/SquadJS'
+    # A new release sends both events, so each kind of release only uses one of them.
+    if: >-
+      github.event_name != 'release' ||
+      (github.repository == 'Team-Silver-Sphere/SquadJS' &&
+      (github.event.action == 'released' || github.event.release.prerelease))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -62,6 +71,23 @@ jobs:
       - name: Check the ARM image
         run: .github/scripts/check-docker-image.sh squadjs:test-arm64
 
+      # The tags 5.1, 5 and latest only move forward: a fix for an older version must not replace a newer one.
+      - name: Find the tags that move
+        if: github.event_name == 'release'
+        id: move
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          releases=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select((.draft or .prerelease) | not) | .tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))')
+          is_newest() { [ "$(grep "^v$1" <<<"$releases" | sort -V | tail -n 1)" = "$TAG" ] && echo true || echo false; }
+          version=${TAG#v}
+          {
+            echo "minor=$(is_newest "${version%.*}\.")"
+            echo "major=$(is_newest "${version%%.*}\.")"
+            echo "latest=$(is_newest '')"
+          } >> "$GITHUB_OUTPUT"
+
       # Release v5.1.0 gets the tags 5.1.0, 5.1, 5 and latest. A pre-release only gets its own version.
       - name: Choose the tags
         if: github.event_name == 'release'
@@ -70,11 +96,11 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           flavor: |
-            latest=${{ !github.event.release.prerelease }}
+            latest=${{ steps.move.outputs.latest }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}},enable=${{ !github.event.release.prerelease }}
-            type=semver,pattern={{major}},enable=${{ !github.event.release.prerelease }}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.move.outputs.minor }}
+            type=semver,pattern={{major}},enable=${{ steps.move.outputs.major }}
 
       - name: Log in to Docker Hub
         if: github.event_name == 'release'

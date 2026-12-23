@@ -45,3 +45,8 @@ updates:
       - chore
     commit-message:
       prefix: build
+    ignore:
+      # A new major version of Node.js also needs a change of the tested versions in ci.yml.
+      - dependency-name: node
+        update-types:
+          - version-update:semver-major

@@ -1,4 +1,4 @@
-# Only what SquadJS needs to run. A config.json with passwords never gets into the image.
+# Only what SquadJS needs to run. Files with passwords and databases never get into the image.
 *
 !assets
 !core
@@ -8,6 +8,8 @@
 !yarn.lock
 !LICENSE
 **/node_modules
-**/*.sqlite
+**/*.sqlite*
+**/config*.json
+**/.env*
 squad-server/scripts
 squad-server/templates
