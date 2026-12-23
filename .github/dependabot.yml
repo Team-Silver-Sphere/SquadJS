@@ -17,6 +17,12 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      # Stays on 3.25, see "Dependencies" in CONTRIBUTING.md. Security updates are not ignored.
+      - dependency-name: mysql2
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
 
   - package-ecosystem: github-actions
     directory: /

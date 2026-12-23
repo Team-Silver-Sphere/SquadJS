@@ -21,9 +21,9 @@ yarn install --ignore-engines
 ```
 
 Use Yarn, not npm. SquadJS is a Yarn workspace and npm will not install it correctly.
-`--ignore-engines` is needed for now because some dependencies of the MSSQL driver (`tedious`)
-declare Node.js ranges that don't match: one only accepts Node.js 18 or older. They are only
-loaded when you use an MSSQL database.
+`--ignore-engines` is needed on Node.js 24.14 and older: `node-gyp`, which builds the SQLite driver
+if there is no prebuilt one for your system, asks for 24.15 or newer. It works with all versions of
+Node.js 24.
 
 ## Making a change
 
@@ -48,20 +48,33 @@ loaded when you use an MSSQL database.
 or update a dependency, commit the updated `yarn.lock` with your change. CI fails if
 `yarn.lock` doesn't match the `package.json` files.
 
+`resolutions` in the root `package.json` replaces versions with known vulnerabilities that one of
+our dependencies still asks for. Remove an entry when that dependency no longer needs it. Yarn
+ignores these entries when you add a package with `yarn workspace squad-server add` or inside a
+workspace folder, and installs the vulnerable versions again. Run `yarn install --ignore-engines`
+in the root folder afterwards to undo that.
+
+`mysql2` stays on 3.25 on purpose. By default, newer versions no longer ask a MySQL server for its
+public key, so logins to MySQL 8 or newer without TLS would fail after a restart of the database.
+Dependabot only proposes such a version if it fixes a vulnerability.
+
 ## Tests
 
 Tests use Node.js's built-in test runner (`node:test`), so they need no extra packages. Run them
 with `yarn test`. They live in `tests/`, in files ending in `.test.js`:
 
-- `tests/core/`: the ID parser and the RCON connection (packets, login, timeouts, reconnecting).
-- `tests/squad-server/`: the log-parser rules and the Squad RCON responses (chat, `ListPlayers`,
-  `ListSquads`, maps).
+- `tests/core/`: the ID parser, the RCON connection (packets, login, timeouts, reconnecting) and
+  the FTP log reader.
+- `tests/squad-server/`: the log-parser rules, the Squad RCON responses (chat, `ListPlayers`,
+  `ListSquads`, maps), the admin lists and the MySQL and MariaDB connectors.
 - `tests/fixtures/`: Squad log lines and RCON responses the tests use.
-- `tests/helpers/`: a fake RCON server and a log-parser harness.
+- `tests/helpers/`: a fake RCON server, a fake FTP server, a fake MySQL and MariaDB server and a
+  log-parser harness.
 
 Tests never touch the network, a real Squad server, a database server or Discord. The RCON tests use
 an in-memory fake socket that answers like a Squad server. The `DBLog` tests use SQLite, in memory
-or in a temporary file that they delete.
+or in a temporary file that they delete. The FTP, SFTP, HTTP and database connector tests start
+their own small server on the local machine.
 
 Tests marked `todo` describe known bugs: they fail today and the runner reports them without
 failing the run. When you fix one of those bugs, remove the `todo` option so the test guards the
