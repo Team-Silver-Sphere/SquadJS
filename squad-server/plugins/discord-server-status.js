@@ -37,8 +37,7 @@ export default class DiscordServerStatus extends DiscordBaseMessageUpdater {
   constructor(server, options, connectors) {
     super(server, options, connectors);
 
-    this.updateMessages = this.updateMessages.bind(this);
-    this.updateStatus = this.updateStatus.bind(this);
+    this.updateStatus = this.catchErrors(this.updateStatus);
   }
 
   async mount() {
@@ -64,9 +63,14 @@ export default class DiscordServerStatus extends DiscordBaseMessageUpdater {
     players += ` / ${this.server.publicSlots}`;
     if (this.server.reserveSlots > 0) players += ` (+${this.server.reserveSlots})`;
 
-    const layerName = this.server.currentLayer
-      ? this.server.currentLayer.name
-      : (await this.server.rcon.getCurrentMap()).layer;
+    let layerName = this.server.currentLayer?.name;
+    if (!this.server.currentLayer) {
+      try {
+        layerName = (await this.server.rcon.getCurrentMap()).layer;
+      } catch (err) {
+        this.verbose(1, 'Could not get the current layer:', err);
+      }
+    }
 
     // Clamp the ratio between 0 and 1 to avoid tinygradient errors.
     const ratio = this.server.a2sPlayerCount / (this.server.publicSlots + this.server.reserveSlots);
@@ -110,11 +114,11 @@ export default class DiscordServerStatus extends DiscordBaseMessageUpdater {
       timestamp: new Date(),
       // Dont use CDN for images, use raw.githubusercontent.com.
       // Also not updated for 8.x properly.
-      image: {
-        url: this.server.currentLayer
-          ? `https://raw.githubusercontent.com/Squad-Wiki/squad-wiki-pipeline-map-data/master/completed_output/_Current%20Version/images/${this.server.currentLayer.layerid}.jpg`
-          : undefined
-      }
+      image: this.server.currentLayer
+        ? {
+            url: `https://raw.githubusercontent.com/Squad-Wiki/squad-wiki-pipeline-map-data/master/completed_output/_Current%20Version/images/${this.server.currentLayer.layerid}.jpg`
+          }
+        : undefined
     };
 
     return { embeds: [embedobj] };

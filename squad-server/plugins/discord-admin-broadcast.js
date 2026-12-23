@@ -32,7 +32,7 @@ export default class DiscordAdminBroadcast extends DiscordBasePlugin {
   constructor(server, options, connectors) {
     super(server, options, connectors);
 
-    this.onAdminBroadcast = this.onAdminBroadcast.bind(this);
+    this.onAdminBroadcast = this.catchErrors(this.onAdminBroadcast);
   }
 
   async mount() {

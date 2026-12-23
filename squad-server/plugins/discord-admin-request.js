@@ -1,4 +1,4 @@
-import DiscordBasePlugin from './discord-base-plugin.js';
+import DiscordBasePlugin, { steamProfileLink, teamAndSquad } from './discord-base-plugin.js';
 
 export default class DiscordAdminRequest extends DiscordBasePlugin {
   static get description() {
@@ -77,17 +77,22 @@ export default class DiscordAdminRequest extends DiscordBasePlugin {
   constructor(server, options, connectors) {
     super(server, options, connectors);
 
+    // SquadServer emits commands in lower case.
+    this.commandEvent = `CHAT_COMMAND:${String(this.options.command).toLowerCase()}`;
+
     this.lastPing = Date.now() - this.options.pingDelay;
 
-    this.onChatCommand = this.onChatCommand.bind(this);
+    this.onChatCommand = this.catchErrors(this.onChatCommand);
+    // When this warning fails, the request must still reach Discord.
+    this.warnAdmin = this.catchErrors((eosID, message) => this.server.rcon.warn(eosID, message));
   }
 
   async mount() {
-    this.server.on(`CHAT_COMMAND:${this.options.command}`, this.onChatCommand);
+    this.server.on(this.commandEvent, this.onChatCommand);
   }
 
   async unmount() {
-    this.server.removeListener(`CHAT_COMMAND:${this.options.command}`, this.onChatCommand);
+    this.server.removeListener(this.commandEvent, this.onChatCommand);
   }
 
   async onChatCommand(info) {
@@ -97,9 +102,12 @@ export default class DiscordAdminRequest extends DiscordBasePlugin {
       if (info.message.includes(ignorePhrase)) return;
     }
 
+    // The player is null when they are not in the player list. The event has the same name and ID fields.
+    const player = info.player || info;
+
     if (info.message.length === 0) {
       await this.server.rcon.warn(
-        info.player.eosID,
+        player.eosID,
         `Please specify what you would like help with when requesting an admin.`
       );
       return;
@@ -107,36 +115,36 @@ export default class DiscordAdminRequest extends DiscordBasePlugin {
 
     const admins = this.server.getAdminsWithPermission('canseeadminchat', 'eosID');
     let amountAdmins = 0;
-    for (const player of this.server.players) {
-      if (!admins.includes(player.eosID)) continue;
+    for (const admin of this.server.players) {
+      if (!admins.includes(admin.eosID)) continue;
       amountAdmins++;
       if (this.options.warnInGameAdmins)
-        await this.server.rcon.warn(player.eosID, `[${info.player.name}] - ${info.message}`);
+        await this.warnAdmin(admin.eosID, `[${player.name}] - ${info.message}`);
     }
 
     const message = {
       embed: {
-        title: `${info.player.name} has requested admin support!`,
+        title: `${player.name} has requested admin support!`,
         color: this.options.color,
         fields: [
           {
             name: 'Player',
-            value: info.player.name,
+            value: player.name,
             inline: true
           },
           {
             name: 'SteamID',
-            value: `[${info.player.steamID}](https://steamcommunity.com/profiles/${info.player.steamID})`,
+            value: steamProfileLink(player.steamID),
             inline: true
           },
           {
             name: "Player's EosID",
-            value: info.player.eosID,
+            value: player.eosID,
             inline: true
           },
           {
             name: 'Team & Squad',
-            value: `Team: ${info.player.teamID}, Squad: ${info.player.squadID || 'Unassigned'}`
+            value: teamAndSquad(player)
           },
           {
             name: 'Message',
@@ -151,20 +159,11 @@ export default class DiscordAdminRequest extends DiscordBasePlugin {
       }
     };
 
-    if (this.options.pingGroups.length > 0 && Date.now() - this.options.pingDelay > this.lastPing) {
-      if (this.options.pingHere === true && this.options.pingGroups.length === 0) {
-        message.content = `@here - Admin Requested in ${this.server.serverName}`;
-      } else if (this.options.pingHere === true && this.options.pingGroups.length > 0) {
-        message.content = `@here - Admin Requested in ${
-          this.server.serverName
-        } - ${this.options.pingGroups.map((groupID) => `<@&${groupID}>`).join(' ')}`;
-      } else if (this.options.pingHere === false && this.options.pingGroups.length === 0) {
-        message.content = `Admin Requested in ${this.server.serverName}`;
-      } else if (this.options.pingHere === false && this.options.pingGroups.length > 0) {
-        message.content = `Admin Requested in ${this.server.serverName} - ${this.options.pingGroups
-          .map((groupID) => `<@&${groupID}>`)
-          .join(' ')}`;
-      }
+    const { pingHere, pingGroups, pingDelay } = this.options;
+    if ((pingHere || pingGroups.length > 0) && Date.now() - pingDelay > this.lastPing) {
+      message.content = `${pingHere ? '@here - ' : ''}Admin Requested in ${this.server.serverName}`;
+      if (pingGroups.length > 0)
+        message.content += ` - ${pingGroups.map((groupID) => `<@&${groupID}>`).join(' ')}`;
       this.lastPing = Date.now();
     }
 
@@ -172,19 +171,19 @@ export default class DiscordAdminRequest extends DiscordBasePlugin {
 
     if (amountAdmins === 0 && this.options.showInGameAdmins)
       await this.server.rcon.warn(
-        info.player.eosID,
+        player.eosID,
         `There are no in-game admins, however, an admin has been notified via Discord. Please wait for us to get back to you.`
       );
     else if (this.options.showInGameAdmins)
       await this.server.rcon.warn(
-        info.player.eosID,
+        player.eosID,
         `There ${amountAdmins > 1 ? 'are' : 'is'} ${amountAdmins} in-game admin${
           amountAdmins > 1 ? 's' : ''
         }. Please wait for us to get back to you.`
       );
     else
       await this.server.rcon.warn(
-        info.player.eosID,
+        player.eosID,
         `An admin has been notified. Please wait for us to get back to you.`
       );
   }

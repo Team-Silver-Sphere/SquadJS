@@ -30,11 +30,30 @@ export default class DiscordDebug extends DiscordBasePlugin {
     };
   }
 
+  constructor(server, options, connectors) {
+    super(server, options, connectors);
+
+    this.listeners = [];
+  }
+
   async mount() {
     for (const event of this.options.events) {
-      this.server.on(event, async (info) => {
-        await this.sendDiscordMessage(`\`\`\`${JSON.stringify({ ...info, event }, null, 2)}\`\`\``);
-      });
+      const listener = this.catchErrors((info) => this.logEvent(event, info));
+      this.listeners.push([event, listener]);
+      this.server.on(event, listener);
     }
+  }
+
+  async unmount() {
+    for (const [event, listener] of this.listeners) this.server.removeListener(event, listener);
+    this.listeners = [];
+  }
+
+  async logEvent(event, info) {
+    const json = JSON.stringify({ ...info, event }, null, 2);
+    // A Discord message has at most 2000 characters, 6 of which are the code block. The lookahead keeps
+    // characters that take two UTF-16 units, such as emojis, in one piece.
+    for (const part of json.match(/[^]{1,1994}(?![\uDC00-\uDFFF])/g))
+      await this.sendDiscordMessage(`\`\`\`${part}\`\`\``);
   }
 }

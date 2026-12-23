@@ -29,7 +29,7 @@ export default class DiscordRoundEnded extends DiscordBasePlugin {
   constructor(server, options, connectors) {
     super(server, options, connectors);
 
-    this.onRoundEnd = this.onRoundEnd.bind(this);
+    this.onRoundEnd = this.catchErrors(this.onRoundEnd);
   }
 
   async mount() {

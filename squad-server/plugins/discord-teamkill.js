@@ -1,4 +1,4 @@
-import DiscordBasePlugin from './discord-base-plugin.js';
+import DiscordBasePlugin, { steamProfileLink } from './discord-base-plugin.js';
 
 export default class DiscordTeamkill extends DiscordBasePlugin {
   static get description() {
@@ -37,7 +37,7 @@ export default class DiscordTeamkill extends DiscordBasePlugin {
   constructor(server, options, connectors) {
     super(server, options, connectors);
 
-    this.onTeamkill = this.onTeamkill.bind(this);
+    this.onTeamkill = this.catchErrors(this.onTeamkill);
   }
 
   async mount() {
@@ -51,6 +51,7 @@ export default class DiscordTeamkill extends DiscordBasePlugin {
   async onTeamkill(info) {
     if (!info.attacker) return;
 
+    // The victim is null when they are not in the player list. Missing values are shown as "Unknown".
     const fields = [
       {
         name: "Attacker's Name",
@@ -59,7 +60,7 @@ export default class DiscordTeamkill extends DiscordBasePlugin {
       },
       {
         name: "Attacker's SteamID",
-        value: `[${info.attacker.steamID}](https://steamcommunity.com/profiles/${info.attacker.steamID})`,
+        value: steamProfileLink(info.attacker.steamID),
         inline: true
       },
       {
@@ -73,17 +74,17 @@ export default class DiscordTeamkill extends DiscordBasePlugin {
       },
       {
         name: "Victim's Name",
-        value: info.victim.name,
+        value: info.victim?.name,
         inline: true
       },
       {
         name: "Victim's SteamID",
-        value: `[${info.victim.steamID}](https://steamcommunity.com/profiles/${info.victim.steamID})`,
+        value: steamProfileLink(info.victim?.steamID),
         inline: true
       },
       {
         name: "Victim's EosID",
-        value: info.victim.eosID,
+        value: info.victim?.eosID,
         inline: true
       }
     ];

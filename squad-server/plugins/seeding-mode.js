@@ -62,7 +62,7 @@ export default class SeedingMode extends BasePlugin {
     super(server, options, connectors);
 
     this.stop = false;
-    this.broadcast = this.broadcast.bind(this);
+    this.broadcast = this.catchErrors(this.broadcast);
     this.onNewGame = this.onNewGame.bind(this);
   }
 
@@ -76,14 +76,17 @@ export default class SeedingMode extends BasePlugin {
 
   async unmount() {
     clearInterval(this.interval);
+    clearTimeout(this.newGameTimeout);
+    this.stop = false;
     this.server.removeListener('NEW_GAME', this.onNewGame);
   }
 
   onNewGame() {
     this.stop = true;
-    setTimeout(() => {
+    clearTimeout(this.newGameTimeout);
+    this.newGameTimeout = setTimeout(() => {
       this.stop = false;
-    }, 30 * 1000);
+    }, this.options.waitTimeOnNewGame * 1000);
   }
 
   async broadcast() {

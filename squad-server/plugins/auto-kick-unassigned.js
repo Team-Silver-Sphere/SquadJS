@@ -94,14 +94,15 @@ export default class AutoKickUnassigned extends BasePlugin {
     this.adminPermission = 'canseeadminchat';
     this.whitelistPermission = 'reserve';
 
-    this.kickTimeout = options.unassignedTimer * 1000;
-    this.warningInterval = options.frequencyOfWarnings * 1000;
-    this.gracePeriod = options.roundStartDelay * 1000;
+    this.kickTimeout = this.options.unassignedTimer * 1000;
+    this.warningInterval = this.options.frequencyOfWarnings * 1000;
+    this.gracePeriod = this.options.roundStartDelay * 1000;
 
     this.trackingListUpdateFrequency = 1 * 60 * 1000; // 1min
     this.cleanUpFrequency = 20 * 60 * 1000; // 20min
 
     this.betweenRounds = false;
+    this.unmounted = false;
 
     this.trackedPlayers = {};
 
@@ -113,11 +114,13 @@ export default class AutoKickUnassigned extends BasePlugin {
   }
 
   async mount() {
+    this.unmounted = false;
     this.server.on('NEW_GAME', this.onNewGame);
     this.server.on('PLAYER_SQUAD_CHANGE', this.onPlayerSquadChange);
     this.server.on('PLAYER_DISCONNECTED', this.onPlayerDisconnected);
     this.updateTrackingListInterval = setInterval(
-      this.updateTrackingList,
+      // Not in the constructor: the kick timer must see the error, so that it does not kick.
+      this.catchErrors(this.updateTrackingList),
       this.trackingListUpdateFrequency
     );
     this.clearDisconnectedPlayersInterval = setInterval(
@@ -132,18 +135,23 @@ export default class AutoKickUnassigned extends BasePlugin {
     this.server.removeListener('PLAYER_DISCONNECTED', this.onPlayerDisconnected);
     clearInterval(this.updateTrackingListInterval);
     clearInterval(this.clearDisconnectedPlayersInterval);
+    clearTimeout(this.gracePeriodTimeout);
+    this.betweenRounds = false;
+    this.unmounted = true;
+    for (const eosID of Object.keys(this.trackedPlayers)) this.untrackPlayer(eosID);
   }
 
   async onNewGame() {
     this.betweenRounds = true;
-    await this.updateTrackingList();
-    setTimeout(() => {
+    clearTimeout(this.gracePeriodTimeout);
+    this.gracePeriodTimeout = setTimeout(() => {
       this.betweenRounds = false;
     }, this.gracePeriod);
+    await this.updateTrackingList();
   }
 
-  async onPlayerSquadChange(player) {
-    if (player.eosID in this.trackedPlayers && player.squadID !== null)
+  async onPlayerSquadChange({ player, newSquadID }) {
+    if (player.eosID in this.trackedPlayers && newSquadID !== null)
       this.untrackPlayer(player.eosID);
   }
 
@@ -171,6 +179,8 @@ export default class AutoKickUnassigned extends BasePlugin {
     // The server player list refreshes every 30 s. Without a refresh here, a player who left a few seconds
     // ago is still listed as unassigned and is tracked again after PLAYER_DISCONNECTED untracked them.
     await this.server.updatePlayerList();
+    // The plugin was unmounted or a new game started while the player list was updated.
+    if (this.unmounted || this.betweenRounds) return;
     await this.clearDisconnectedPlayers();
 
     const admins = this.server.getAdminsWithPermission(this.adminPermission, 'eosID');
@@ -223,18 +233,22 @@ export default class AutoKickUnassigned extends BasePlugin {
       startTime: Date.now()
     };
 
-    // continuously warn player at rate set in options
-    tracker.warnTimerID = setInterval(async () => {
-      const msLeft = this.kickTimeout - this.warningInterval * (tracker.warnings + 1);
+    // tracker.warnings also counts the final warnings, so it does not tell the time left.
+    let regularWarnings = 0;
 
-      // clear on last warning
-      if (msLeft < this.warningInterval + 1) clearInterval(tracker.warnTimerID);
+    // continuously warn player at rate set in options; an interval of 0 would warn every millisecond
+    if (this.warningInterval > 0)
+      tracker.warnTimerID = setInterval(async () => {
+        const msLeft = this.kickTimeout - this.warningInterval * ++regularWarnings;
 
-      const timeLeft = this.msFormat(msLeft);
-      this.server.rcon.warn(tracker.player.eosID, `${this.options.warningMessage} - ${timeLeft}`);
-      this.verbose(2, `Warning: ${tracker.player.name} (${timeLeft})`);
-      tracker.warnings++;
-    }, this.warningInterval);
+        // clear on last warning
+        if (msLeft < this.warningInterval + 1) clearInterval(tracker.warnTimerID);
+
+        const timeLeft = this.msFormat(msLeft);
+        this.server.rcon.warn(tracker.player.eosID, `${this.options.warningMessage} - ${timeLeft}`);
+        this.verbose(2, `Warning: ${tracker.player.name} (${timeLeft})`);
+        tracker.warnings++;
+      }, this.warningInterval);
 
     // extra warnings in the last seconds before the kick
     tracker.finalWarningTimerIDs = [];
@@ -256,12 +270,12 @@ export default class AutoKickUnassigned extends BasePlugin {
     }
 
     // set timeout to kick player
-    tracker.kickTimerID = setTimeout(async () => {
+    const kick = async () => {
       // ensures player is still Unassigned
       await this.updateTrackingList();
 
-      // return if player in tracker was removed from list
-      if (!(tracker.player.eosID in this.trackedPlayers)) return;
+      // return if player in tracker was removed from list, or was removed and is tracked again
+      if (this.trackedPlayers[tracker.player.eosID] !== tracker) return;
 
       this.server.rcon.kick(info.player.eosID, this.options.kickMessage);
       this.server.emit('PLAYER_AUTO_KICKED', {
@@ -271,7 +285,8 @@ export default class AutoKickUnassigned extends BasePlugin {
       });
       this.verbose(1, `Kicked: ${tracker.player.name}`);
       this.untrackPlayer(tracker.player.eosID);
-    }, this.kickTimeout);
+    };
+    tracker.kickTimerID = setTimeout(this.catchErrors(kick), this.kickTimeout);
 
     return tracker;
   }
