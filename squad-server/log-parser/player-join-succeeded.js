@@ -15,7 +15,8 @@ export default {
       ...player
     };
 
-    player.playerSuffix = data.playerSuffix;
+    // No player: the PLAYER_CONNECTED line was written before SquadJS started to read the log.
+    if (player) player.playerSuffix = data.playerSuffix;
 
     logParser.emit('JOIN_SUCCEEDED', data);
   }

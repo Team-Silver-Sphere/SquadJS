@@ -3,6 +3,7 @@ import { after, afterEach, before, describe, test } from 'node:test';
 
 import Rcon from 'core/rcon';
 
+import { captureLogger } from '../helpers/capture-logger.js';
 import { silenceLogger } from '../helpers/quiet-logger.js';
 import {
   attachFakeSocket,
@@ -15,6 +16,7 @@ import {
   MID_PACKET_ID,
   END_PACKET_ID,
   SERVERDATA_AUTH,
+  SERVERDATA_AUTH_RESPONSE,
   SERVERDATA_CHAT_VALUE,
   SERVERDATA_EXECCOMMAND,
   SERVERDATA_RESPONSE_VALUE
@@ -147,6 +149,24 @@ describe('login', () => {
   });
 });
 
+test('the password is not logged at any verboseness', WAITS, async (t) => {
+  const logged = captureLogger(t, 4);
+  const { rcon } = setup();
+  const connected = rcon.connect();
+  await tick();
+  assert.deepEqual(
+    rcon.callbackIds.map((pending) => pending.cmd),
+    ['login']
+  );
+  await connected;
+  await rcon.execute('ShowCurrentMap');
+
+  assert.ok(logged.some((message) => message.includes('ShowCurrentMap')));
+  const hex = rcon.bufToHexString(Buffer.from('secret'));
+  for (const message of logged)
+    assert.ok(!message.includes('secret') && !message.includes(hex), message);
+});
+
 describe('commands', () => {
   test('execute() resolves with the response', WAITS, async () => {
     const { rcon, server } = setup({
@@ -238,6 +258,13 @@ describe('commands', () => {
     const { rcon } = setup({ responses: { ListPlayers: text } });
     await rcon.connect();
     assert.equal(await rcon.execute('ListPlayers'), text);
+  });
+
+  test('a response that no command is waiting for is ignored', WAITS, async () => {
+    const { rcon, socket } = setup({ responses: { ListPlayers: 'players' } });
+    await rcon.connect();
+    socket.send(encode({ id: END_PACKET_ID, count: 9, type: SERVERDATA_AUTH_RESPONSE }));
+    assert.equal(await rcon.execute('ListPlayers'), 'players');
   });
 
   test('a dozen pending commands do not exceed the listener limit (#456)', WAITS, async () => {
@@ -483,6 +510,116 @@ describe('closing and reconnecting', () => {
 
     assert.equal(socket.destroyed, true);
     assert.equal(socket.connectAttempts, 1);
+  });
+
+  // Before the login is answered, disconnect() must win: the login may not finish afterwards.
+  for (const [when, ready] of [
+    ['while the socket is connecting', (socket) => socket.connecting],
+    ['while the login is not answered', (socket) => socket.loginSent]
+  ]) {
+    test(`disconnect() during a reconnect, ${when}, is final`, WAITS, async () => {
+      const { rcon, socket } = setup();
+      await rcon.connect();
+
+      const onClientPacket = socket.onClientPacket;
+      socket.onClientPacket = (packet) => {
+        socket.loginSent = true;
+        onClientPacket(packet);
+      };
+      socket.destroy();
+      while (!ready(socket)) await tick();
+
+      await rcon.disconnect();
+      await sleep(80);
+
+      assert.equal(socket.connectAttempts, 2);
+      assert.equal(socket.destroyed, true);
+      assert.equal(rcon.autoReconnect, false);
+      assert.equal(rcon.loggedin, false);
+    });
+  }
+
+  test('disconnect() right after the login is final', WAITS, async () => {
+    const { rcon, socket } = setup();
+    const connected = rcon.connect();
+    let disconnected;
+    // Runs in the same tick as the answer to the login.
+    socket.on('data', () => {
+      if (rcon.loggedin && !disconnected) disconnected = rcon.disconnect();
+    });
+    await connected;
+    await disconnected;
+    await sleep(80);
+    assert.equal(socket.connectAttempts, 1);
+    assert.equal(socket.destroyed, true);
+  });
+
+  test(
+    'disconnect() while connecting rejects connect(), which can be used again',
+    WAITS,
+    async () => {
+      const { rcon, socket } = setup({ responses: { After: 'back' } });
+      const connecting = rcon.connect();
+      await Promise.all([
+        assert.rejects(connecting, /Disconnected before the connection was open/),
+        rcon.disconnect()
+      ]);
+
+      const logins = [];
+      const onClientPacket = socket.onClientPacket;
+      socket.onClientPacket = (packet) => {
+        if (packet.type === SERVERDATA_AUTH) logins.push(packet);
+        onClientPacket(packet);
+      };
+      await rcon.connect();
+      assert.equal(logins.length, 1);
+      assert.equal(await rcon.execute('After'), 'back');
+    }
+  );
+
+  // The close event of the old connection arrives after the new attempt has started.
+  test('connect() works right after the connection was dropped', WAITS, async () => {
+    for (const disconnect of [true, false]) {
+      const { rcon, socket, server } = setup({ responses: { After: 'back' } });
+      await rcon.connect();
+
+      rcon.recycleConnection('test');
+      if (disconnect) await rcon.disconnect();
+      await rcon.connect();
+      await sleep(50); // longer than autoReconnectDelay
+
+      assert.equal(await rcon.execute('After'), 'back');
+      assert.equal(socket.connectAttempts, 2);
+      assert.equal(server.logins, 2);
+    }
+  });
+
+  test('connect() calls at the same time share one login', WAITS, async () => {
+    const { rcon, socket, server } = setup({ responses: { After: 'back' } });
+    const first = rcon.connect();
+    await Promise.all([first, rcon.connect()]);
+    await rcon.connect(); // already logged in
+
+    assert.equal(await rcon.execute('After'), 'back');
+    assert.equal(socket.connectAttempts, 1);
+    assert.equal(server.logins, 1);
+
+    // A failed attempt is not shared with later calls.
+    await rcon.disconnect();
+    socket.failNextConnect = true;
+    await assert.rejects(rcon.connect(), /ECONNREFUSED/);
+    await rcon.connect();
+    assert.equal(server.logins, 2);
+  });
+
+  test('disconnect() closes the connection when the server does not', WAITS, async () => {
+    const { rcon, socket } = setup();
+    await rcon.connect();
+    socket.ignoreEnd = true;
+    rcon.disconnectTimeout = 30;
+
+    await rcon.disconnect();
+    assert.equal(socket.destroyed, true);
   });
 
   test(

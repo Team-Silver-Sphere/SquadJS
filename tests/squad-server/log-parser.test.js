@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, test } from 'node:test';
 
+import { captureLogger } from '../helpers/capture-logger.js';
 import { createLogParser, parseLines } from '../helpers/log-parser.js';
 import { lines, expectedEvent } from '../fixtures/log-lines.js';
 import { EOS_1, EOS_2, STEAM_1, STEAM_2, IP_1 } from '../fixtures/ids.js';
@@ -57,6 +58,25 @@ describe('rules', () => {
     );
     assert.deepEqual(events, []);
   });
+});
+
+test('an error in a rule is logged and does not stop the parser', async (t) => {
+  const logged = captureLogger(t);
+  parser._rules.unshift({
+    regex: /^\[([0-9.:-]+)]\[([ 0-9]*)]LogCustom: /,
+    onMatch: () => {
+      throw new Error('broken rule');
+    }
+  });
+  const line = '[2026.10.01-12.00.00:000][100]LogCustom: hello';
+  const events = await parseLines(parser, line, lines.serverTickRate);
+
+  assert.deepEqual(
+    events.map((e) => e.name),
+    ['TICK_RATE']
+  );
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /LogCustom: .*broken rule/);
 });
 
 describe('common fields', () => {
@@ -322,6 +342,12 @@ describe('players joining and leaving', () => {
     assert.equal(parser.eventStore.joinRequests[672], undefined);
   });
 
+  test('JOIN_SUCCEEDED without an earlier PLAYER_CONNECTED line', async () => {
+    const events = await parseLines(parser, lines.playerJoinSucceeded);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].data.playerSuffix, 'TestPlayerOne');
+  });
+
   test('PLAYER_DISCONNECTED marks the player as disconnected', async () => {
     const data = only(await parseLines(parser, lines.playerDisconnected));
     assert.equal(data.ip, IP_1);
@@ -401,8 +427,45 @@ describe('possession', () => {
     assert.equal(events[1].name, 'PLAYER_UNPOSSESS');
     assert.equal(data.playerSuffix, 'TestPlayerOne');
     assert.equal(data.playerEOSID, EOS_1);
-    assert.equal(parser.eventStore.session.TestPlayerOne, undefined);
+    assert.deepEqual(parser.eventStore.session, {});
   });
+
+  test('PLAYER_UNPOSSESS sets switchPossess after a possess in the same chain', async () => {
+    const events = await parseLines(parser, lines.playerPossess, lines.playerUnPossess);
+    assert.equal(events[1].data.switchPossess, true);
+  });
+
+  test('PLAYER_UNPOSSESS does not set switchPossess in another chain', async () => {
+    const later = lines.playerUnPossess.replace('[200]', '[201]');
+    const events = await parseLines(parser, lines.playerPossess, later, lines.playerUnPossess);
+    assert.equal(events[1].data.switchPossess, false);
+    assert.equal(events[2].data.switchPossess, false); // the possess line was already used
+  });
+
+  test('possessing keeps the damage data of a player whose name is the suffix', async () => {
+    const damaged = lines.playerDamaged.replace('TestVictim', 'TestPlayerOne');
+    const wounded = lines.playerWounded.replace('TestVictim', 'TestPlayerOne');
+    const events = await parseLines(
+      parser,
+      damaged,
+      lines.playerPossess,
+      lines.playerUnPossess,
+      wounded
+    );
+    assert.equal(events[3].data.attackerName, 'TestPlayerOne');
+  });
+
+  for (const key of ['playerPossess', 'playerUnPossess']) {
+    test(`${key} stores the suffix of a player who was online before the start`, async () => {
+      await parseLines(parser, lines[key]);
+      assert.equal(parser.eventStore.players[EOS_1].playerSuffix, 'TestPlayerOne');
+
+      // The entry is removed like the entry of a player who joined later.
+      await parseLines(parser, lines.playerDisconnected, lines.newGame);
+      assert.deepEqual(parser.eventStore.players, {});
+      assert.deepEqual(parser.eventStore.disconnected, {});
+    });
+  }
 
   test('PLAYER_UNPOSSESS with INVALID IDs is ignored', async () => {
     const line = lines.playerUnPossess.replace(`EOS: ${EOS_1} steam: ${STEAM_1}`, 'INVALID');
@@ -411,17 +474,6 @@ describe('possession', () => {
 });
 
 describe('known problems', () => {
-  test(
-    'PLAYER_UNPOSSESS sets switchPossess after a possess in the same chain',
-    {
-      todo: 'switchPossess is always false: player-possess.js stores the chain ID under the player name, player-un-possess.js looks it up under the EOS ID'
-    },
-    async () => {
-      const events = await parseLines(parser, lines.playerPossess, lines.playerUnPossess);
-      assert.equal(events[1].data.switchPossess, true);
-    }
-  );
-
   // Real TakeDamage lines posted in PR #409 (a server running the GE mod), names and IDs replaced.
   for (const [label, line] of [
     [
@@ -447,16 +499,4 @@ describe('known problems', () => {
       }
     );
   }
-
-  test(
-    'JOIN_SUCCEEDED without an earlier PLAYER_CONNECTED line',
-    {
-      todo: 'the rule throws a TypeError (player is undefined); the log queue swallows it, so the event is lost'
-    },
-    async () => {
-      const events = await parseLines(parser, lines.playerJoinSucceeded);
-      assert.equal(events.length, 1);
-      assert.equal(events[0].data.playerSuffix, 'TestPlayerOne');
-    }
-  );
 });

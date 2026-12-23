@@ -1,7 +1,7 @@
-import EventEmitter from 'events';
 import net from 'net';
 import util from 'util';
 
+import EventEmitter from './event-emitter.js';
 import Logger from './logger.js';
 
 const SERVERDATA_EXECCOMMAND = 0x02;
@@ -34,6 +34,8 @@ export default class Rcon extends EventEmitter {
     this.autoReconnectDelay = options.autoReconnectDelay || 5000;
     // Time without a response after which the connection is closed and opened again. 0 disables it.
     this.commandTimeout = options.commandTimeout ?? 10000;
+    // Time the server gets to close the connection after disconnect(). After that it is closed from this side.
+    this.disconnectTimeout = 5000;
 
     // bind methods
     this.connect = this.connect.bind(this);
@@ -57,6 +59,7 @@ export default class Rcon extends EventEmitter {
     this.connected = false;
     this.autoReconnect = false;
     this.autoReconnectTimeout = null;
+    this.connectRunning = null;
 
     this.incomingData = Buffer.from([]);
     this.incomingResponse = [];
@@ -98,15 +101,17 @@ export default class Rcon extends EventEmitter {
             this.incomingResponse.push(decodedPacket);
 
             break;
-          case END_PACKET_ID:
+          case END_PACKET_ID: {
             this.callbackIds = this.callbackIds.filter((p) => p.id !== decodedPacket.count);
 
-            this.responseCallbackQueue.shift()(
-              this.incomingResponse.map((packet) => packet.body).join('')
-            );
+            const callback = this.responseCallbackQueue.shift();
+            const response = this.incomingResponse.map((packet) => packet.body).join('');
             this.incomingResponse = [];
+            if (callback) callback(response);
+            else Logger.verbose('RCON', 1, 'Ignored a response that no command is waiting for.');
 
             break;
+          }
           default:
             Logger.verbose(
               'RCON',
@@ -273,12 +278,29 @@ export default class Rcon extends EventEmitter {
     this.emit('RCON_ERROR', err);
   }
 
+  // Two logins on one socket make the connection unusable, so calls at the same time share one attempt.
   connect() {
+    if (this.connectRunning) return this.connectRunning;
+    if (this.loggedin && this.client.writable) return Promise.resolve();
+
+    this.connectRunning = this.openConnection().finally(() => {
+      this.connectRunning = null;
+    });
+    return this.connectRunning;
+  }
+
+  openConnection() {
     return new Promise((resolve, reject) => {
       Logger.verbose('RCON', 1, `Connecting to: ${this.host}:${this.port}`);
 
-      const onConnect = async () => {
+      const removeListeners = () => {
+        this.client.removeListener('connect', onConnect);
         this.client.removeListener('error', onError);
+        this.client.removeListener('close', onClose);
+      };
+
+      const onConnect = async () => {
+        removeListeners();
         this.connected = true;
 
         Logger.verbose('RCON', 1, `Connected to: ${this.host}:${this.port}`);
@@ -286,9 +308,6 @@ export default class Rcon extends EventEmitter {
         try {
           // connected successfully, now try auth...
           await this.write(SERVERDATA_AUTH, this.password);
-
-          // connected and authed successfully
-          this.autoReconnect = true;
           resolve();
         } catch (err) {
           reject(err);
@@ -296,15 +315,25 @@ export default class Rcon extends EventEmitter {
       };
 
       const onError = (err) => {
-        this.client.removeListener('connect', onConnect);
+        removeListeners();
 
         Logger.verbose('RCON', 1, `Failed to connect to: ${this.host}:${this.port}`, err);
 
         reject(err);
       };
 
+      // disconnect() was called before the connection was open. No error is emitted in that case.
+      const onClose = () => {
+        // The close event of the previous connection can arrive after this attempt has started. When this
+        // attempt is closed, the socket is no longer connecting.
+        if (this.client.connecting) return;
+        removeListeners();
+        reject(new Error('Disconnected before the connection was open.'));
+      };
+
       this.client.once('connect', onConnect);
       this.client.once('error', onError);
+      this.client.once('close', onClose);
 
       this.client.connect(this.port, this.host);
     });
@@ -326,7 +355,10 @@ export default class Rcon extends EventEmitter {
         return;
       }
 
+      let forceClose = null;
+
       const onClose = () => {
+        clearTimeout(forceClose);
         this.client.removeListener('error', onError);
 
         Logger.verbose('RCON', 1, `Disconnected from: ${this.host}:${this.port}`);
@@ -335,6 +367,7 @@ export default class Rcon extends EventEmitter {
       };
 
       const onError = (err) => {
+        clearTimeout(forceClose);
         this.client.removeListener('close', onClose);
 
         Logger.verbose('RCON', 1, `Failed to disconnect from: ${this.host}:${this.port}`, err);
@@ -345,7 +378,16 @@ export default class Rcon extends EventEmitter {
       this.client.once('close', onClose);
       this.client.once('error', onError);
 
+      // Without a login there is nothing to finish. Waiting for the server here would let the login succeed after
+      // disconnect(), and end() never closes a socket that is not connected.
+      if (!this.loggedin) {
+        this.client.destroy();
+        return;
+      }
+
       this.client.end();
+      // end() only closes this side. A server that hangs or is gone never closes the other side.
+      forceClose = setTimeout(() => this.client.destroy(), this.disconnectTimeout);
     });
   }
 
@@ -377,7 +419,9 @@ export default class Rcon extends EventEmitter {
         return;
       }
 
-      Logger.verbose('RCON', 2, `Writing packet with type "${type}" and body "${body}".`);
+      const isAuth = type === SERVERDATA_AUTH;
+      const shownBody = isAuth ? '***' : body; // the login packet contains the password
+      Logger.verbose('RCON', 2, `Writing packet with type "${type}" and body "${shownBody}".`);
 
       const encodedPacket = this.encodePacket(
         type,
@@ -395,7 +439,7 @@ export default class Rcon extends EventEmitter {
       // the auth packet also sends a normal response, so we add an extra empty action to ignore it
 
       if (type === SERVERDATA_AUTH) {
-        this.callbackIds.push({ id: this.count, cmd: body });
+        this.callbackIds.push({ id: this.count, cmd: 'login' });
 
         this.responseCallbackQueue.push(() => {});
         this.responseCallbackQueue.push((decodedPacket) => {
@@ -412,6 +456,8 @@ export default class Rcon extends EventEmitter {
           } else {
             Logger.verbose('RCON', 1, 'Authentication succeeded.');
             this.loggedin = true;
+            // Set together with loggedin, so a disconnect() right after the login is not overruled.
+            this.autoReconnect = true;
             resolve();
           }
         });
@@ -454,7 +500,11 @@ export default class Rcon extends EventEmitter {
         this.count = 1;
       }
 
-      Logger.verbose('RCON', 4, `Sending packet: ${this.bufToHexString(encodedPacket)}`);
+      Logger.verbose(
+        'RCON',
+        4,
+        `Sending packet: ${isAuth ? 'login (not shown)' : this.bufToHexString(encodedPacket)}`
+      );
       this.client.write(encodedPacket);
 
       if (type !== SERVERDATA_AUTH) {

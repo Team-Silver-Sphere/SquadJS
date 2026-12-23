@@ -1,6 +1,7 @@
-import axios from 'axios';
-
+import getWithTimeout from './get-with-timeout.js';
 import { SQUADJS_VERSION, COPYRIGHT_MESSAGE } from './constants.js';
+
+const VERSION_CHECK_TIMEOUT = 5 * 1000;
 
 function versionOutOfDate(current, latest) {
   const cMatch = current.match(/([0-9]+)\.([0-9]+)\.([0-9]+)/);
@@ -20,10 +21,19 @@ function versionOutOfDate(current, latest) {
 }
 
 export default async function () {
-  const { data } = await axios.get(
-    `https://raw.githubusercontent.com/Team-Silver-Sphere/SquadJS/master/package.json`
-  );
-  const outdated = versionOutOfDate(SQUADJS_VERSION, data.version);
+  let latest = null;
+  let outdated = false;
+  let error = null;
+  try {
+    const { data } = await getWithTimeout(
+      `https://raw.githubusercontent.com/Team-Silver-Sphere/SquadJS/master/package.json`,
+      VERSION_CHECK_TIMEOUT
+    );
+    outdated = versionOutOfDate(SQUADJS_VERSION, data.version);
+    latest = data.version;
+  } catch (err) {
+    error = err;
+  }
 
   console.log(
     `
@@ -38,11 +48,13 @@ export default async function () {
 ${COPYRIGHT_MESSAGE}
 GitHub: https://github.com/Team-Silver-Sphere/SquadJS
 
-Latest Version: ${outdated ? '\x1b[31m' : '\x1b[32m'}${
-      data.version
+Latest Version: ${outdated || error ? '\x1b[31m' : '\x1b[32m'}${
+      latest || 'unknown'
     }\x1b[0m, Installed Version: \x1b[32m${SQUADJS_VERSION}\x1b[0m
 ${
-  outdated
+  error
+    ? `\x1b[31mCould not check for a newer version: ${error.message}`
+    : outdated
     ? '\x1b[31mYour SquadJS version is outdated, please consider updating.'
     : '\x1b[32mYour SquadJS version is up to date.'
 }\x1b[0m
