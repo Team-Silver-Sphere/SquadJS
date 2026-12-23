@@ -66,6 +66,7 @@ The following section of the configuration contains information about your Squad
     "rconPassword": "password",
     "logReaderMode": "tail",
     "logDir": "C:/path/to/squad/log/folder",
+    "logReaderPollInterval": 100,
     "ftp": {
       "host": "xxx.xxx.xxx.xxx",
       "port": 21,
@@ -104,7 +105,8 @@ The following section of the configuration contains information about your Squad
 * `rconPort` - The RCON port of the server.
 * `rconPassword` - The RCON password of the server.
 * `logReaderMode` - `tail` will read from a local log file, `ftp` will read from a remote log file using the FTP protocol, `sftp` will read from a remote log file using the SFTP protocol.
-* `logDir` - The folder where your Squad logs are saved. Most likely will be `C:/servers/squad_server/SquadGame/Saved/Logs`.
+* `logDir` - The folder where your Squad logs are saved. Most likely will be `C:/servers/squad_server/SquadGame/Saved/Logs`. If `tail` reads it from a network drive or mount, new lines can arrive late, and the last lines before a restart of the game can be lost. On Linux, the mount options `nolease` for SMB (`cifs`) and `direct_io,dir_cache=no` for `sshfs` reduce this.
+* `logReaderPollInterval` - How often, in milliseconds, the `tail` `logReaderMode` checks the log file for new lines. The default is `100`. A lower value delivers log events sooner but uses more CPU. On an SMB network drive or mount it is always `2000`.
 * `ftp` - FTP configuration for reading logs remotely. Only required for `ftp` `logReaderMode`.
 * `sftp` - SFTP configuration for reading logs remotely. Only required for `sftp` `logReaderMode`.
 * `adminLists` - Sources for identifying an admins on the server: a local file, a remote URL, or a file on an FTP or SFTP server. In an `ftp://` or `sftp://` address, percent-encode special characters in the user name and password (for `sftp://` also in the path), for example `%40` for `@`, `%2F` for `/`, `%23` for `#` and `%25` for `%`.
