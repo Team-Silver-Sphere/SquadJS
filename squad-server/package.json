@@ -18,7 +18,7 @@
     "sqlite3": "^5.0.0",
     "ssh2": "^1.15.0",
     "tedious": "^20.5.0",
-    "tinygradient": "^1.1.2"
+    "tinygradient": "^2.0.1"
   },
   "exports": {
     ".": "./index.js",
