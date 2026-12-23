@@ -8,7 +8,7 @@
     "core": "1.0.0",
     "discord.js": "^14.14.1",
     "graphql": "^15.4.0",
-    "graphql-request": "^3.4.0",
+    "graphql-request": "^7.4.0",
     "mariadb": "^3.5.6",
     "mysql2": "~3.25.0",
     "pg": "^8.5.1",
@@ -17,8 +17,8 @@
     "socket.io": "^4.8.2",
     "sqlite3": "^5.0.0",
     "ssh2": "^1.15.0",
-    "tedious": "^20.5.0",
-    "tinygradient": "^1.1.2"
+    "tedious": "^20.6.0",
+    "tinygradient": "^2.0.1"
   },
   "exports": {
     ".": "./index.js",

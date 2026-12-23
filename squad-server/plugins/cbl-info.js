@@ -1,8 +1,6 @@
 // improved CBL info to show SteamID and EOS ID
-import GraphQLRequest from 'graphql-request';
+import { request, gql } from 'graphql-request';
 import DiscordBasePlugin from './discord-base-plugin.js';
-
-const { request, gql } = GraphQLRequest;
 
 export default class CBLInfo extends DiscordBasePlugin {
   static get description() {

@@ -1190,9 +1190,9 @@ export default class DBLog extends BasePlugin {
             (options) =>
               queryInterface.removeConstraint(model.getTableName(), constraintName, options),
             async () =>
-              !(
-                await this.findSteamUserForeignKeys(model)
-              ).some((key) => key.constraintName === constraintName)
+              !(await this.findSteamUserForeignKeys(model)).some(
+                (key) => key.constraintName === constraintName
+              )
           );
       }
       dropped += foreignKeys.length;
