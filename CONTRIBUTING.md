@@ -84,6 +84,15 @@ When you fix a bug, add a test that fails without your fix. When Squad changes a
 RCON response, add the new format to the fixtures, with names, IDs and IP addresses replaced by
 made-up ones (the IPs in the fixtures are from the documentation range `192.0.2.0/24`).
 
+## Docker image
+
+`.github/workflows/docker.yml` builds the image for x64 and ARM, and checks it with
+`.github/scripts/check-docker-image.sh`. When a release is published, it also uploads the image to
+Docker Hub as `werewolfboy13/squadjs`, with the version numbers of the release as tags. This needs
+the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
+
+New files in the root folder only get into the image when `.dockerignore` lists them.
+
 ## Pull request titles
 
 Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/), and a
