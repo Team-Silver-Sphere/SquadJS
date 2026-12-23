@@ -17,7 +17,7 @@
     "socket.io": "^4.8.2",
     "sqlite3": "^5.0.0",
     "ssh2": "^1.15.0",
-    "tedious": "^20.5.0",
+    "tedious": "^20.6.0",
     "tinygradient": "^1.1.2"
   },
   "exports": {

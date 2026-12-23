@@ -3486,14 +3486,14 @@ tar-stream@^2.1.4:
     readable-stream "^3.1.1"
 
 tar@^6.1.11, tar@^8.0.2, tar@^8.1.8:
-  version "8.1.8"
-  resolved "https://registry.yarnpkg.com/tar/-/tar-8.1.8.tgz#8961e6a88a6def39bf9af3ab556028c979257461"
-  integrity sha512-VXHSeNtzzt82VTI7WeGKcCtH1KiYYYcGk6aghfJpVlIlqxzM6TV9oI7cgJede3gEOkUMDHXBQZ8vnvr7ztvSLw==
+  version "8.2.0"
+  resolved "https://registry.yarnpkg.com/tar/-/tar-8.2.0.tgz#a02af23e622a276a7ec07f1f40a61088100fa290"
+  integrity sha512-vxGfN5kBxjZVoLlDE+kbbPdhK1rwJNuY4mnltxJwXEaaxm4lxL6NfAmPdZtfPfSFnzfx61PRypIhthZrjI+U8g==
 
-tedious@^20.5.0:
-  version "20.5.0"
-  resolved "https://registry.yarnpkg.com/tedious/-/tedious-20.5.0.tgz#a7d1f31c9861c4a5a19a8392e46fde887c8a3c48"
-  integrity sha512-B7ka6DFQiaVdy4dmtvkwrybZsB7sI9J0gq9j9BrmOxsp3MxCxZcv3//IRsj9c945haB/7mDhaCzqbkrb/oH4jA==
+tedious@^20.6.0:
+  version "20.6.0"
+  resolved "https://registry.yarnpkg.com/tedious/-/tedious-20.6.0.tgz#80ed17576262a4f5269e50fd0fcdd099cf0fdfd6"
+  integrity sha512-AckkhW02Aw8QPf3i7PlJTLDT+4jCIPd/kLu1dX1zejTgqAlxtStiE/mOlmyn3lSgq1ul+3AhsNzB4R5J8aGpBg==
   dependencies:
     "@azure/core-auth" "^1.10.1"
     "@azure/identity" "^4.14.1"
