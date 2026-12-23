@@ -29,7 +29,7 @@ export default class DiscordRoundWinner extends DiscordBasePlugin {
   constructor(server, options, connectors) {
     super(server, options, connectors);
 
-    this.onNewGame = this.onNewGame.bind(this);
+    this.onNewGame = this.catchErrors(this.onNewGame);
   }
 
   async mount() {

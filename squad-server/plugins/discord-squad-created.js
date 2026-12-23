@@ -34,7 +34,7 @@ export default class DiscordSquadCreated extends DiscordBasePlugin {
   constructor(server, options, connectors) {
     super(server, options, connectors);
 
-    this.onSquadCreated = this.onSquadCreated.bind(this);
+    this.onSquadCreated = this.catchErrors(this.onSquadCreated);
   }
 
   async mount() {
@@ -46,6 +46,9 @@ export default class DiscordSquadCreated extends DiscordBasePlugin {
   }
 
   async onSquadCreated(info) {
+    // The player is null when they are not in the player list.
+    const playerName = info.player?.name || info.playerName || 'Unknown';
+
     if (this.options.useEmbed) {
       await this.sendDiscordMessage({
         embed: {
@@ -54,7 +57,7 @@ export default class DiscordSquadCreated extends DiscordBasePlugin {
           fields: [
             {
               name: 'Player',
-              value: info.player.name,
+              value: playerName,
               inline: true
             },
             {
@@ -64,7 +67,7 @@ export default class DiscordSquadCreated extends DiscordBasePlugin {
             },
             {
               name: 'Squad Number & Squad Name',
-              value: `${info.player.squadID} : ${info.squadName}`
+              value: `${info.squadID} : ${info.squadName}`
             }
           ],
           timestamp: info.time.toISOString()
@@ -72,7 +75,7 @@ export default class DiscordSquadCreated extends DiscordBasePlugin {
       });
     } else {
       await this.sendDiscordMessage(
-        ` \`\`\`Player: ${info.player.name}\n created Squad ${info.player.squadID} : ${info.squadName}\n on ${info.teamName}\`\`\` `
+        ` \`\`\`Player: ${playerName}\n created Squad ${info.squadID} : ${info.squadName}\n on ${info.teamName}\`\`\` `
       );
     }
   }

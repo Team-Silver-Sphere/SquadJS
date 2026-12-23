@@ -1,4 +1,4 @@
-import DiscordBasePlugin from './discord-base-plugin.js';
+import DiscordBasePlugin, { steamProfileLink, teamAndSquad } from './discord-base-plugin.js';
 
 export default class DiscordChat extends DiscordBasePlugin {
   static get description() {
@@ -40,7 +40,7 @@ export default class DiscordChat extends DiscordBasePlugin {
   constructor(server, options, connectors) {
     super(server, options, connectors);
 
-    this.onChatMessage = this.onChatMessage.bind(this);
+    this.onChatMessage = this.catchErrors(this.onChatMessage);
   }
 
   async mount() {
@@ -54,6 +54,9 @@ export default class DiscordChat extends DiscordBasePlugin {
   async onChatMessage(info) {
     if (this.options.ignoreChats.includes(info.chat)) return;
 
+    // The player is null when they are not in the player list. The event has the same name and ID fields.
+    const player = info.player || info;
+
     await this.sendDiscordMessage({
       embed: {
         title: info.chat,
@@ -61,22 +64,22 @@ export default class DiscordChat extends DiscordBasePlugin {
         fields: [
           {
             name: 'Player',
-            value: info.player.name,
+            value: player.name,
             inline: true
           },
           {
             name: 'SteamID',
-            value: `[${info.player.steamID}](https://steamcommunity.com/profiles/${info.steamID})`,
+            value: steamProfileLink(player.steamID),
             inline: true
           },
           {
             name: 'EosID',
-            value: info.player.eosID,
+            value: player.eosID,
             inline: true
           },
           {
             name: 'Team & Squad',
-            value: `Team: ${info.player.teamID}, Squad: ${info.player.squadID || 'Unassigned'}`
+            value: teamAndSquad(player)
           },
           {
             name: 'Message',

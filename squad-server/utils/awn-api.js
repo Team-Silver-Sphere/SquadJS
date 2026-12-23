@@ -1,6 +1,11 @@
 import axios from 'axios';
 import Logger from 'core/logger';
 
+// Passwords and access tokens must not appear in the log.
+function toLogString(value) {
+  return JSON.stringify(value, (key, val) => (/password|token/i.test(key) ? '***' : val));
+}
+
 export default class AwnAPI {
   constructor(options) {
     this.orgID = options.orgID;
@@ -36,21 +41,22 @@ export default class AwnAPI {
       };
 
       Logger.verbose('awnAPI', 1, `${axiosRequest.method.toUpperCase()}: ${axiosRequest.url}`);
-      Logger.verbose('awnAPI', 3, `Request Data: ${JSON.stringify(data)}`);
+      Logger.verbose('awnAPI', 3, `Request Data: ${toLogString(data)}`);
 
       const res = await axios(axiosRequest);
 
       ret = { status: res.status, statusText: res.statusText, data: res.data };
-      Logger.verbose('awnAPI', 3, `${JSON.stringify(ret)}`);
+      Logger.verbose('awnAPI', 3, `${toLogString(ret)}`);
       return ret;
     } catch (err) {
+      // Network errors (connection refused, DNS, timeout) have no response.
       ret = {
-        status: err.response.status,
-        statusText: err.response.statusText,
-        error: err.response.data.error
+        status: err.response?.status ?? null,
+        statusText: err.response?.statusText ?? err.message,
+        error: err.response?.data?.error ?? err.message
       };
-      Logger.verbose('awnAPI', 1, `ERROR: ${JSON.stringify(err.response.status)}`);
-      Logger.verbose('awnAPI', 3, `ERROR: ${JSON.stringify(ret)}`);
+      Logger.verbose('awnAPI', 1, `ERROR: ${ret.status ?? err.message}`);
+      Logger.verbose('awnAPI', 3, `ERROR: ${toLogString(ret)}`);
       return ret;
     }
   }

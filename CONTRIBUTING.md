@@ -71,9 +71,10 @@ with `yarn test`. They live in `tests/`, in files ending in `.test.js`:
 - `tests/helpers/`: a fake RCON server, a fake FTP server, a fake MySQL and MariaDB server and a
   log-parser harness.
 
-Tests never touch the network, a real Squad server, a database or Discord. The RCON tests use an
-in-memory fake socket that answers like a Squad server. The FTP, SFTP, HTTP and database connector
-tests start their own small server on the local machine.
+Tests never touch the network, a real Squad server, a database server or Discord. The RCON tests use
+an in-memory fake socket that answers like a Squad server. The `DBLog` tests use SQLite, in memory
+or in a temporary file that they delete. The FTP, SFTP, HTTP and database connector tests start
+their own small server on the local machine.
 
 Tests marked `todo` describe known bugs: they fail today and the runner reports them without
 failing the run. When you fix one of those bugs, remove the `todo` option so the test guards the

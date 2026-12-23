@@ -1,26 +1,13 @@
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
-
 import SquadLogParser from '../../squad-server/log-parser/index.js';
 import { silenceLogger } from './quiet-logger.js';
 
 silenceLogger('LogParser', 'SquadLogParser');
 
-// Creates a SquadLogParser with all rules loaded, without tailing a real log file. The tail reader
-// needs an existing file when it's created, so an empty one in a temporary folder is used and
-// stopped again straight away.
+// Creates a SquadLogParser with all rules loaded. It reads no log, because watch() is not called.
 export async function createLogParser() {
-  const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'squadjs-test-'));
-  try {
-    fs.writeFileSync(path.join(logDir, 'SquadGame.log'), '');
-    const parser = new SquadLogParser({ logDir });
-    await parser.logReader.unwatch();
-    await parser.setupRules();
-    return parser;
-  } finally {
-    fs.rmSync(logDir, { recursive: true, force: true });
-  }
+  const parser = new SquadLogParser({ logDir: 'not-used' });
+  await parser.setupRules();
+  return parser;
 }
 
 // Feeds lines through the parser and returns the events it emitted, in order.

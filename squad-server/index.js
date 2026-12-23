@@ -1,8 +1,8 @@
-import EventEmitter from 'events';
 import { setTimeout as delay } from 'timers/promises';
 
 import axios from 'axios';
 
+import EventEmitter from 'core/event-emitter';
 import Logger from 'core/logger';
 import { SQUADJS_API_DOMAIN } from 'core/constants';
 
@@ -45,6 +45,14 @@ export default class SquadServer extends EventEmitter {
 
     this.plugins = [];
 
+    // Set by unwatch(), so that nothing that is still running starts the polling or a connection again.
+    this.stopped = false;
+    // Counts the unwatch() calls, so that a watch() from before the last one does not continue when watch() is
+    // called again.
+    this.unwatchCount = 0;
+    this.restartRCONRunning = null;
+    this.restartLogParserRunning = null;
+
     this.setupRCON();
     this.setupLogParser();
 
@@ -74,22 +82,37 @@ export default class SquadServer extends EventEmitter {
   }
 
   async watch() {
+    this.stopped = false;
+    const { unwatchCount } = this;
+
     Logger.verbose(
       'SquadServer',
       1,
       `Beginning to watch ${this.options.host}:${this.options.queryPort}...`
     );
 
-    await Layers.pull();
+    try {
+      await Layers.pull();
+    } catch {
+      Logger.verbose(
+        'SquadServer',
+        1,
+        'Starting without layer information. SquadJS keeps trying to pull the layers.'
+      );
+    }
 
     this.admins = await fetchAdminLists(this.options.adminLists);
 
+    if (this.unwatchCount !== unwatchCount) return;
     await this.connectRCON();
+    if (this.unwatchCount !== unwatchCount) return;
     await this.updateSquadList();
     await this.updatePlayerList(this);
     await this.updateLayerInformation();
     await this.updateA2SInformation();
 
+    await this.restartLogParserRunning?.catch(() => {});
+    if (this.unwatchCount !== unwatchCount) return;
     await this.logParser.watch();
 
     Logger.verbose('SquadServer', 1, `Watching ${this.serverName}...`);
@@ -98,8 +121,18 @@ export default class SquadServer extends EventEmitter {
   }
 
   async unwatch() {
-    await this.rcon.disconnect();
-    await this.logParser.unwatch();
+    this.stopped = true;
+    this.unwatchCount++;
+    clearTimeout(this.updatePlayerListTimeout);
+    clearTimeout(this.updateSquadListTimeout);
+    clearTimeout(this.updateLayerInformationTimeout);
+    clearTimeout(this.updateA2SInformationTimeout);
+
+    try {
+      await this.rcon.disconnect();
+    } finally {
+      await this.logParser.unwatch();
+    }
   }
 
   setupRCON() {
@@ -168,7 +201,20 @@ export default class SquadServer extends EventEmitter {
 
     this.rcon.on('SQUAD_CREATED', async (data) => {
       data.player = await this.getPlayerByEOSID(data.playerEOSID, true);
-      data.player.squadID = data.squadID;
+
+      // The player is null when the list does not contain them. The squad ID is text in the chat line and a
+      // number in the player list.
+      const squadID = Number(data.squadID);
+      const oldSquadID = data.player?.squadID;
+      if (data.player && oldSquadID !== squadID) {
+        // The list was not up to date yet, so the next update would not report this change.
+        data.player.squadID = squadID;
+        this.emit('PLAYER_SQUAD_CHANGE', {
+          player: data.player,
+          oldSquadID,
+          newSquadID: squadID
+        });
+      }
 
       delete data.playerName;
       for (const k in data) if (k.startsWith('player') && k.endsWith('ID')) delete data[k];
@@ -177,41 +223,60 @@ export default class SquadServer extends EventEmitter {
     });
   }
 
-  async restartRCON() {
+  // Two restarts at the same time would each leave a connection open, and every chat command would run
+  // twice. A call during a restart shares it.
+  restartRCON() {
+    if (!this.restartRCONRunning)
+      this.restartRCONRunning = this.runRestartRCON().finally(() => {
+        this.restartRCONRunning = null;
+      });
+    return this.restartRCONRunning;
+  }
+
+  async runRestartRCON() {
+    // The new instance is set first, so a connectRCON() that is still retrying stops using the old one.
+    const oldRcon = this.rcon;
+    Logger.verbose('SquadServer', 1, 'Setting up new RCON instance...');
+    this.setupRCON();
+
     try {
-      await this.rcon.disconnect();
+      await oldRcon.disconnect();
     } catch (err) {
       Logger.verbose('SquadServer', 1, 'Failed to stop RCON instance when restarting.', err);
     }
 
-    Logger.verbose('SquadServer', 1, 'Setting up new RCON instance...');
-    this.setupRCON();
     await this.connectRCON();
   }
 
   async connectRCON() {
+    const { rcon, unwatchCount } = this;
     // Auto reconnect starts only after the first successful login. When SquadJS starts while the Squad server is
     // still starting (both restart together), the first attempt is refused and must be repeated here.
-    for (;;) {
+    while (!this.stopped && this.unwatchCount === unwatchCount) {
+      // A restart replaced the instance and connects the new one.
+      if (this.rcon !== rcon) return this.restartRCONRunning;
+
       try {
-        await this.rcon.connect();
+        await rcon.connect();
         return;
       } catch (err) {
         Logger.verbose(
           'SquadServer',
           1,
-          `Failed to connect to RCON. Retrying in ${this.rcon.autoReconnectDelay}ms.`,
+          `Failed to connect to RCON. Retrying in ${rcon.autoReconnectDelay}ms.`,
           err
         );
-        await delay(this.rcon.autoReconnectDelay);
+        await delay(rcon.autoReconnectDelay);
       }
     }
+    Logger.verbose('SquadServer', 1, 'Not connecting to RCON: unwatch() was called.');
   }
 
   setupLogParser() {
     this.logParser = new LogParser({
       mode: this.options.logReaderMode,
       logDir: this.options.logDir,
+      pollInterval: this.options.logReaderPollInterval,
       sftp: this.options.sftp,
       ftp: this.options.ftp
     });
@@ -256,8 +321,11 @@ export default class SquadServer extends EventEmitter {
       this.layerHistory = this.layerHistory.slice(0, this.layerHistoryMaxLength);
 
       this.currentLayer = data.layer;
-      await this.updateAdmins();
       this.emit('NEW_GAME', data);
+
+      // Remote lists can take many seconds, so NEW_GAME does not wait for them. The events that follow in the
+      // log would be emitted first.
+      await this.updateAdmins();
     });
 
     this.logParser.on('JOIN_SUCCEEDED', async (data) => {
@@ -350,7 +418,15 @@ export default class SquadServer extends EventEmitter {
       this.emit('PLAYER_REVIVED', data);
     });
 
+    // The next log lines are processed during the first await and can already need the suffix, so it is set
+    // before. A player who is not in the list yet gets it from the log parser when the list is updated.
+    const setSuffix = ({ playerEOSID, playerSuffix }) => {
+      const player = this.players.find(({ eosID }) => eosID === playerEOSID);
+      if (player) player.suffix = playerSuffix;
+    };
+
     this.logParser.on('PLAYER_POSSESS', async (data) => {
+      setSuffix(data);
       data.player = await this.getPlayerByEOSID(data.playerEOSID);
       if (data.player) data.player.possessClassname = data.possessClassname;
 
@@ -360,6 +436,7 @@ export default class SquadServer extends EventEmitter {
     });
 
     this.logParser.on('PLAYER_UNPOSSESS', async (data) => {
+      setSuffix(data);
       data.player = await this.getPlayerByEOSID(data.playerEOSID);
 
       delete data.playerSuffix;
@@ -376,11 +453,24 @@ export default class SquadServer extends EventEmitter {
     });
   }
 
-  async restartLogParser() {
+  // Same as restartRCON: two restarts at the same time would leave two log readers.
+  restartLogParser() {
+    if (!this.restartLogParserRunning)
+      this.restartLogParserRunning = this.runRestartLogParser().finally(() => {
+        this.restartLogParserRunning = null;
+      });
+    return this.restartLogParserRunning;
+  }
+
+  async runRestartLogParser() {
     try {
       await this.logParser.unwatch();
     } catch (err) {
       Logger.verbose('SquadServer', 1, 'Failed to stop LogParser instance when restarting.', err);
+    }
+    if (this.stopped) {
+      Logger.verbose('SquadServer', 1, 'Not watching the log file: unwatch() was called.');
+      return;
     }
 
     Logger.verbose('SquadServer', 1, 'Setting up new LogParser instance...');
@@ -399,8 +489,9 @@ export default class SquadServer extends EventEmitter {
     // using this.players directly to keep the function sync
     const player = anyIDToPlayer(anyID, this.players);
     if (player === undefined) return;
-    for (const idName of playerIdNames)
-      if (player[idName] in this.admins) return this.admins[player[idName]];
+    // An admin can be listed by Steam ID in one list and by EOS ID in another.
+    const entries = playerIdNames.map((idName) => this.admins[player[idName]]).filter(Boolean);
+    if (entries.length > 0) return Object.assign({}, ...entries);
   }
 
   /**
@@ -465,7 +556,10 @@ export default class SquadServer extends EventEmitter {
     const fails = [];
     ret.forEach((ID) => (filter(ID) ? matches : fails).push(ID));
     if (fails.length) {
-      const remappedIDs = anyIDsToPlayers(fails, this.players).map((player) => player[type]);
+      // Players from the Epic Games Store have no Steam ID.
+      const remappedIDs = anyIDsToPlayers(fails, this.players)
+        .map((player) => player[type])
+        .filter(Boolean);
       // deduplicate output after remapping
       return [...new Set(matches.concat(remappedIDs))];
     }
@@ -506,15 +600,20 @@ export default class SquadServer extends EventEmitter {
       }
 
       const players = [];
-      for (const player of await this.rcon.getListPlayers(this))
+      for (const player of await this.rcon.getListPlayers(this)) {
+        const oldInfo = oldPlayerInfo[player.eosID];
+        // What the log says about the player. Damage lines store the controller as `controller`, the
+        // join line as `playercontroller`. The store is empty after the log parser was restarted.
+        const logInfo = this.logParser.eventStore.players[player.eosID];
         players.push({
-          ...oldPlayerInfo[player.eosID],
+          ...oldInfo,
           ...player,
-          playercontroller: this.logParser.eventStore.players[player.eosID]
-            ? this.logParser.eventStore.players[player.eosID].controller
-            : null,
+          playercontroller:
+            logInfo?.controller ?? logInfo?.playercontroller ?? oldInfo?.playercontroller ?? null,
+          suffix: logInfo?.playerSuffix ?? oldInfo?.suffix,
           squad: await this.getSquadByID(player.teamID, player.squadID)
         });
+      }
 
       this.players = players;
 
@@ -557,6 +656,7 @@ export default class SquadServer extends EventEmitter {
 
     Logger.verbose('SquadServer', 1, `Updated player list.`);
 
+    if (this.stopped) return;
     if (this.updatePlayerListTimeout) clearTimeout(this.updatePlayerListTimeout);
     this.updatePlayerListTimeout = setTimeout(this.updatePlayerList, this.updatePlayerListInterval);
   }
@@ -591,6 +691,7 @@ export default class SquadServer extends EventEmitter {
 
     Logger.verbose('SquadServer', 1, `Updated squad list.`);
 
+    if (this.stopped) return;
     if (this.updateSquadListTimeout) clearTimeout(this.updateSquadListTimeout);
     this.updateSquadListTimeout = setTimeout(this.updateSquadList, this.updateSquadListInterval);
   }
@@ -608,7 +709,8 @@ export default class SquadServer extends EventEmitter {
       const currentLayer = await Layers.getLayerById(currentMap.layer);
       const nextLayer = nextMapToBeVoted ? null : await Layers.getLayerById(nextMap.layer);
 
-      if (this.layerHistory.length === 0) {
+      // Until the layers are pulled, every layer is unknown.
+      if (this.layerHistory.length === 0 && Layers.pulled) {
         this.layerHistory.unshift({ layer: currentLayer, time: Date.now() });
         this.layerHistory = this.layerHistory.slice(0, this.layerHistoryMaxLength);
       }
@@ -624,6 +726,7 @@ export default class SquadServer extends EventEmitter {
 
     Logger.verbose('SquadServer', 1, `Updated layer information.`);
 
+    if (this.stopped) return;
     this.updateLayerInformationTimeout = setTimeout(
       this.updateLayerInformation,
       this.updateLayerInformationInterval
@@ -697,6 +800,7 @@ export default class SquadServer extends EventEmitter {
 
     Logger.verbose('SquadServer', 1, `Updated server information.`);
 
+    if (this.stopped) return;
     this.updateA2SInformationTimeout = setTimeout(
       this.updateA2SInformation,
       this.updateA2SInformationInterval

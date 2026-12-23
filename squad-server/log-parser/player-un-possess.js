@@ -17,7 +17,14 @@ export default {
     const eosID = data.playerEOSID;
     data.switchPossess =
       eosID in logParser.eventStore.session && logParser.eventStore.session[eosID] === data.chainID;
-    delete logParser.eventStore.session[data.playerSuffix];
+    delete logParser.eventStore.session[eosID];
+
+    if (eosID) {
+      // The suffix of players who were online before SquadJS started is only known from this line.
+      const { players } = logParser.eventStore;
+      if (!players[eosID]) players[eosID] = {};
+      players[eosID].playerSuffix = data.playerSuffix;
+    }
 
     logParser.emit('PLAYER_UNPOSSESS', data);
   }

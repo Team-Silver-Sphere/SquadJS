@@ -36,10 +36,12 @@ export default class FogOfWar extends BasePlugin {
 
   async unmount() {
     this.server.removeListener('NEW_GAME', this.onNewGame);
+    clearTimeout(this.timeout);
   }
 
   async onNewGame() {
-    setTimeout(() => {
+    clearTimeout(this.timeout);
+    this.timeout = setTimeout(() => {
       this.server.rcon.setFogOfWar(this.options.mode);
     }, this.options.delay);
   }

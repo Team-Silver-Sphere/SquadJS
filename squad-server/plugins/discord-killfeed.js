@@ -1,4 +1,4 @@
-import DiscordBasePlugin from './discord-base-plugin.js';
+import DiscordBasePlugin, { steamProfileLink } from './discord-base-plugin.js';
 
 export default class DiscordKillFeed extends DiscordBasePlugin {
   static get description() {
@@ -37,7 +37,7 @@ export default class DiscordKillFeed extends DiscordBasePlugin {
   constructor(server, options, connectors) {
     super(server, options, connectors);
 
-    this.onWound = this.onWound.bind(this);
+    this.onWound = this.catchErrors(this.onWound);
   }
 
   async mount() {
@@ -59,7 +59,7 @@ export default class DiscordKillFeed extends DiscordBasePlugin {
       },
       {
         name: "Attacker's SteamID",
-        value: `[${info.attacker.steamID}](https://steamcommunity.com/profiles/${info.attacker.steamID})`,
+        value: steamProfileLink(info.attacker.steamID),
         inline: true
       },
       {
@@ -78,9 +78,7 @@ export default class DiscordKillFeed extends DiscordBasePlugin {
       },
       {
         name: "Victim's SteamID",
-        value: info.victim
-          ? `[${info.victim.steamID}](https://steamcommunity.com/profiles/${info.victim.steamID})`
-          : 'Unknown',
+        value: steamProfileLink(info.victim?.steamID),
         inline: true
       },
       {

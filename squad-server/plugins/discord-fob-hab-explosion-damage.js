@@ -1,4 +1,4 @@
-import DiscordBasePlugin from './discord-base-plugin.js';
+import DiscordBasePlugin, { steamProfileLink } from './discord-base-plugin.js';
 
 export default class DiscordFOBHABExplosionDamage extends DiscordBasePlugin {
   static get description() {
@@ -32,7 +32,7 @@ export default class DiscordFOBHABExplosionDamage extends DiscordBasePlugin {
   constructor(server, options, connectors) {
     super(server, options, connectors);
 
-    this.onDeployableDamaged = this.onDeployableDamaged.bind(this);
+    this.onDeployableDamaged = this.catchErrors(this.onDeployableDamaged);
   }
 
   async mount() {
@@ -56,7 +56,7 @@ export default class DiscordFOBHABExplosionDamage extends DiscordBasePlugin {
       },
       {
         name: "Player's SteamID",
-        value: `[${info.player.steamID}](https://steamcommunity.com/profiles/${info.player.steamID})`,
+        value: steamProfileLink(info.player.steamID),
         inline: true
       },
       {

@@ -37,22 +37,36 @@ export default class ChatCommands extends BasePlugin {
     };
   }
 
+  constructor(server, options, connectors) {
+    super(server, options, connectors);
+
+    this.listeners = [];
+  }
+
   async mount() {
     for (const command of this.options.commands) {
       const names = Array.isArray(command.command) ? command.command : [command.command];
-      const respond = async (data) => {
-        if (command.ignoreChats.includes(data.chat)) return;
+      const respond = this.catchErrors(async (data) => {
+        if (command.ignoreChats?.includes(data.chat)) return;
 
         if (command.type === 'broadcast') {
           await this.server.rcon.broadcast(command.response);
         } else if (command.type === 'warn') {
-          await this.server.rcon.warn(data.player.eosID, command.response);
+          // The player is null when they are not in the player list.
+          await this.server.rcon.warn((data.player || data).eosID, command.response);
         }
-      };
+      });
 
       for (const name of names) {
-        this.server.on(`CHAT_COMMAND:${name.toLowerCase()}`, respond);
+        const event = `CHAT_COMMAND:${name.toLowerCase()}`;
+        this.listeners.push([event, respond]);
+        this.server.on(event, respond);
       }
     }
+  }
+
+  async unmount() {
+    for (const [event, listener] of this.listeners) this.server.removeListener(event, listener);
+    this.listeners = [];
   }
 }

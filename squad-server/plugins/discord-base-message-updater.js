@@ -43,7 +43,9 @@ export default class DiscordBaseMessageUpdater extends BasePlugin {
       { timestamps: false }
     );
 
-    this.onDiscordMessage = this.onDiscordMessage.bind(this);
+    this.onDiscordMessage = this.catchErrors(this.onDiscordMessage);
+    // Subclasses call this from a timer.
+    this.updateMessages = this.catchErrors(this.updateMessages);
   }
 
   async prepareToMount() {

@@ -1,8 +1,7 @@
-import EventEmitter from 'events';
-
 import async from 'async';
 import moment from 'moment';
 
+import EventEmitter from '../event-emitter.js';
 import Logger from '../logger.js';
 
 import TailLogReader from './log-readers/tail.js';
@@ -19,6 +18,7 @@ export default class LogParser extends EventEmitter {
       disconnected: {}, // holding area, cleared on map change.
       players: {}, // persistent data, steamid, controller, suffix.
       session: {}, // old eventstore, nonpersistent data
+      wounds: {}, // the wound of each player who is down, cleared on map change.
       joinRequests: []
     };
 
@@ -26,6 +26,7 @@ export default class LogParser extends EventEmitter {
     this.matchingLinesPerMinute = 0;
     this.matchingLatency = 0;
     this.parsingStatsInterval = null;
+    this.watchPromise = null;
 
     this.processLine = this.processLine.bind(this);
     this.logStats = this.logStats.bind(this);
@@ -59,7 +60,12 @@ export default class LogParser extends EventEmitter {
       match[1] = moment.utc(match[1], 'YYYY.MM.DD-hh.mm.ss:SSS').toDate();
       match[2] = parseInt(match[2]);
 
-      rule.onMatch(match, this);
+      // The queue drops errors, so without this log line the event would be lost without a trace.
+      try {
+        rule.onMatch(match, this);
+      } catch (err) {
+        Logger.verbose('LogParser', 1, `Failed to process line: ${match[0]}`, err);
+      }
 
       this.matchingLinesPerMinute++;
       this.matchingLatency += Date.now() - match[1];
@@ -73,21 +79,30 @@ export default class LogParser extends EventEmitter {
   // manage cleanup disconnected players, session data.
   clearEventStore() {
     Logger.verbose('LogParser', 2, 'Cleaning Eventstore');
-    for (const player of Object.values(this.eventStore.players)) {
-      if (this.eventStore.disconnected[player.eosID] === true) {
-        Logger.verbose('LogParser', 2, `Removing ${player.eosID} from eventStore`);
-        delete this.eventStore.players[player.eosID];
-        delete this.eventStore.disconnected[player.eosID];
-      }
+    for (const eosID of Object.keys(this.eventStore.disconnected)) {
+      Logger.verbose('LogParser', 2, `Removing ${eosID} from eventStore`);
+      delete this.eventStore.players[eosID];
+      delete this.eventStore.disconnected[eosID];
     }
     this.eventStore.session = {};
+    this.eventStore.wounds = {};
   }
 
   getRules() {
     return [];
   }
 
-  async watch() {
+  // Watching twice would emit every event twice, so a second call shares the first one.
+  watch() {
+    if (!this.watchPromise)
+      this.watchPromise = this.startWatching().catch((err) => {
+        this.watchPromise = null;
+        throw err;
+      });
+    return this.watchPromise;
+  }
+
+  async startWatching() {
     Logger.verbose('LogParser', 1, 'Attempting to watch log file...');
     await this.logReader.watch();
     Logger.verbose('LogParser', 1, 'Watching log file...');
@@ -115,6 +130,10 @@ export default class LogParser extends EventEmitter {
   }
 
   async unwatch() {
+    // A log reader that is still connecting cannot be stopped: it would start reading afterwards.
+    await this.watchPromise?.catch(() => {});
+    this.watchPromise = null;
+
     await this.logReader.unwatch();
 
     clearInterval(this.parsingStatsInterval);

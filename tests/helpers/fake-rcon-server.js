@@ -58,14 +58,22 @@ export class FakeSocket extends EventEmitter {
     super();
     this.destroyed = false;
     this.writable = false;
+    this.connecting = false;
     this.connectAttempts = 0;
+    // When true, end() is not answered: the server keeps its side of the connection open.
+    this.ignoreEnd = false;
     this.failNextConnect = false;
     this.onClientPacket = null;
   }
 
   connect() {
     this.connectAttempts++;
+    this.connecting = true;
+    this.destroyed = false;
     setImmediate(() => {
+      // Like net.Socket, a socket destroyed while connecting emits no 'connect'.
+      if (!this.connecting) return;
+      this.connecting = false;
       if (this.failNextConnect) {
         this.failNextConnect = false;
         const err = new Error('connect ECONNREFUSED (fake)');
@@ -89,16 +97,20 @@ export class FakeSocket extends EventEmitter {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.connecting = false;
     this.writable = false;
     setImmediate(() => this.emit('close', false));
   }
 
+  // The server closes its side after it has sent the answers it was already working on.
   end() {
-    this.destroy();
+    this.writable = false;
+    if (!this.ignoreEnd) setTimeout(() => this.destroy(), 5);
   }
 
-  // Sends bytes from the server to the client.
+  // Sends bytes from the server to the client. A destroyed socket emits no more data.
   send(...buffers) {
+    if (this.destroyed) return;
     this.emit('data', Buffer.concat(buffers));
   }
 }
@@ -134,7 +146,7 @@ export function startFakeSquadServer(socket, options = {}) {
     chunkSize = 0
   } = options;
 
-  const server = { commands: [], password };
+  const server = { commands: [], logins: 0, password };
   const pendingCommands = new Map();
 
   const send = (...packets) => {
@@ -146,6 +158,7 @@ export function startFakeSquadServer(socket, options = {}) {
   socket.onClientPacket = (packet) => {
     setImmediate(() => {
       if (packet.type === SERVERDATA_AUTH) {
+        server.logins++;
         if (packet.body !== server.password) {
           socket.destroy();
           return;

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, test } from 'node:test';
 
+import { captureLogger } from '../helpers/capture-logger.js';
 import { createLogParser, parseLines } from '../helpers/log-parser.js';
 import { lines, expectedEvent } from '../fixtures/log-lines.js';
-import { EOS_1, EOS_2, STEAM_1, STEAM_2, IP_1 } from '../fixtures/ids.js';
+import { EOS_1, EOS_2, EOS_3, STEAM_1, STEAM_2, IP_1 } from '../fixtures/ids.js';
 
 let parser;
 beforeEach(async () => {
@@ -57,6 +58,25 @@ describe('rules', () => {
     );
     assert.deepEqual(events, []);
   });
+});
+
+test('an error in a rule is logged and does not stop the parser', async (t) => {
+  const logged = captureLogger(t);
+  parser._rules.unshift({
+    regex: /^\[([0-9.:-]+)]\[([ 0-9]*)]LogCustom: /,
+    onMatch: () => {
+      throw new Error('broken rule');
+    }
+  });
+  const line = '[2026.10.01-12.00.00:000][100]LogCustom: hello';
+  const events = await parseLines(parser, line, lines.serverTickRate);
+
+  assert.deepEqual(
+    events.map((e) => e.name),
+    ['TICK_RATE']
+  );
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /LogCustom: .*broken rule/);
 });
 
 describe('common fields', () => {
@@ -181,6 +201,13 @@ describe('NEW_GAME', () => {
     assert.equal(data.layerClassname, 'Harju_AAS_v3');
   });
 
+  test('a map plugin with another layer folder uses the plugin folder too', async () => {
+    const data = only(await parseLines(parser, lines.newGameMapPluginLayers));
+    assert.equal(data.dlc, 'OskilRiver');
+    assert.equal(data.mapClassname, 'OskilRiver');
+    assert.equal(data.layerClassname, 'OskilRiver_Skirmish_v1');
+  });
+
   test('clears session data and players who disconnected', async () => {
     await parseLines(parser, lines.playerConnected, lines.playerDisconnected, lines.playerWounded);
     assert.ok(parser.eventStore.players[EOS_1]);
@@ -191,6 +218,7 @@ describe('NEW_GAME', () => {
     assert.equal(parser.eventStore.players[EOS_1], undefined);
     assert.equal(parser.eventStore.disconnected[EOS_1], undefined);
     assert.deepEqual(parser.eventStore.session, {});
+    assert.deepEqual(parser.eventStore.wounds, {});
   });
 
   test('keeps players who are still connected', async () => {
@@ -322,6 +350,12 @@ describe('players joining and leaving', () => {
     assert.equal(parser.eventStore.joinRequests[672], undefined);
   });
 
+  test('JOIN_SUCCEEDED without an earlier PLAYER_CONNECTED line', async () => {
+    const events = await parseLines(parser, lines.playerJoinSucceeded);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].data.playerSuffix, 'TestPlayerOne');
+  });
+
   test('PLAYER_DISCONNECTED marks the player as disconnected', async () => {
     const data = only(await parseLines(parser, lines.playerDisconnected));
     assert.equal(data.ip, IP_1);
@@ -342,6 +376,13 @@ describe('players joining and leaving', () => {
 });
 
 describe('damage, wounds and deaths', () => {
+  // Changes a line to one without a known attacker or weapon. These emit nothing.
+  const unknownHits = {
+    'with INVALID IDs': (line) => line.replace(`EOS: ${EOS_1} steam: ${STEAM_1}`, 'INVALID'),
+    'without a weapon': (line) => line.replace(/caused by .*/, 'caused by nullptr'),
+    'without an attacker': (line) => line.replace(/from .*/, 'from nullptr caused by nullptr')
+  };
+
   test('PLAYER_DAMAGED parses the attacker and remembers its controller', async () => {
     const data = only(await parseLines(parser, lines.playerDamaged));
     assert.equal(data.victimName, 'TestVictim');
@@ -366,22 +407,118 @@ describe('damage, wounds and deaths', () => {
     assert.equal(wounded.weapon, 'BP_Soldier_RU_Rifleman');
   });
 
-  test('PLAYER_DIED includes the wound data and sets woundTime to the time of death', async () => {
+  test('PLAYER_DIED includes the wound data and the time of the wound', async () => {
     const events = await parseLines(parser, lines.playerWounded, lines.playerDied);
     const died = events[1].data;
     assert.equal(events[1].name, 'PLAYER_DIED');
     assert.equal(died.victimName, 'TestVictim');
     assert.equal(died.attackerEOSID, EOS_1);
     assert.equal(died.attackerSteamID, STEAM_1);
-    assert.equal(died.woundTime.toISOString(), '2024-08-03T15:19:14.524Z');
+    assert.equal(died.woundTime.toISOString(), '2024-08-03T15:19:09.101Z');
     assert.equal(died.time.toISOString(), '2024-08-03T15:19:14.524Z');
   });
 
-  for (const key of ['playerDamaged', 'playerWounded', 'playerDied']) {
-    test(`${key} with INVALID IDs is ignored`, async () => {
-      const line = lines[key].replace(`EOS: ${EOS_1} steam: ${STEAM_1}`, 'INVALID');
-      assert.notEqual(line, lines[key]);
-      assert.deepEqual(await parseLines(parser, line), []);
+  test('PLAYER_DIED without a wound since the last death or revive has the time of death', async () => {
+    const laterDeath = lines.playerDied.replace('15.19.14:524', '15.30.00:000');
+    for (const earlier of [
+      [],
+      [lines.playerDamaged],
+      [lines.playerWounded, lines.playerDied],
+      [lines.playerWounded, lines.playerRevived],
+      ...Object.values(unknownHits).map((change) => [lines.playerWounded, change(lines.playerDied)])
+    ]) {
+      const events = await parseLines(parser, ...earlier, laterDeath);
+      const died = events.pop().data;
+      assert.equal(died.woundTime.toISOString(), '2024-08-03T15:30:00.000Z');
+    }
+  });
+
+  test("PLAYER_REVIVED includes the victim's wound, not the last wound of the reviver", async () => {
+    const reviverWounded = lines.playerWounded
+      .replace('TestVictim', 'TestPlayerOne')
+      .replace(EOS_1, EOS_3)
+      .replace('BP_Soldier_RU_Rifleman', 'BP_M67Frag')
+      .replace('15.19.09:101', '15.10.00:000');
+    const events = await parseLines(
+      parser,
+      reviverWounded,
+      lines.playerWounded,
+      lines.playerRevived
+    );
+    const revived = events[2].data;
+    assert.equal(revived.reviverName, 'TestPlayerOne');
+    assert.equal(revived.victimName, 'TestVictim');
+    assert.equal(revived.attackerEOSID, EOS_1);
+    assert.equal(revived.weapon, 'BP_Soldier_RU_Rifleman');
+    assert.equal(revived.woundTime.toISOString(), '2024-08-03T15:19:09.101Z');
+    assert.equal(revived.time.toISOString(), '2026-10-01T12:00:00.000Z');
+  });
+
+  test('damage after the wound does not replace the wound', async () => {
+    const laterDamage = lines.playerDamaged
+      .replace(EOS_1, EOS_3)
+      .replace('BP_Soldier_RU_Rifleman', 'BP_M67Frag')
+      .replace('15.19.09:100', '15.19.12:000');
+    for (const last of [lines.playerDied, lines.playerRevived]) {
+      const events = await parseLines(parser, lines.playerWounded, laterDamage, last);
+      const { data } = events[2];
+      assert.equal(data.woundTime.toISOString(), '2024-08-03T15:19:09.101Z');
+      assert.equal(data.attackerEOSID, EOS_1);
+      assert.equal(data.weapon, 'BP_Soldier_RU_Rifleman');
+    }
+  });
+
+  test('PLAYER_REVIVED includes the last damage of the victim when the wound line was not read', async () => {
+    const reviverDamaged = lines.playerDamaged
+      .replace('TestVictim', 'TestPlayerOne')
+      .replace(EOS_1, EOS_3)
+      .replace('BP_Soldier_RU_Rifleman', 'BP_M67Frag');
+    const events = await parseLines(
+      parser,
+      lines.playerDamaged,
+      reviverDamaged,
+      lines.playerRevived,
+      reviverDamaged,
+      lines.playerRevived
+    );
+    const revives = events.filter((event) => event.name === 'PLAYER_REVIVED');
+    assert.equal(revives[0].data.attackerEOSID, EOS_1);
+    assert.equal(revives[0].data.weapon, 'BP_Soldier_RU_Rifleman');
+    assert.equal(revives[0].data.woundTime, undefined);
+    // The first revive ended that, and the damage of the reviver is not the one of the victim.
+    assert.equal(revives[1].data.attackerEOSID, undefined);
+  });
+
+  test('a wound after a death or revive has nothing of the damage before', async () => {
+    const laterWound = lines.playerWounded.replace(EOS_1, EOS_3).replace('15.19.09', '15.30.00');
+    for (const last of [lines.playerDied, lines.playerRevived]) {
+      const events = await parseLines(parser, lines.playerDamaged, last, laterWound);
+      const wounded = events.pop().data;
+      assert.equal(wounded.attackerEOSID, EOS_3);
+      assert.equal(wounded.attackerName, undefined);
+    }
+  });
+
+  for (const [name, change] of Object.entries(unknownHits)) {
+    for (const key of ['playerDamaged', 'playerWounded', 'playerDied'])
+      test(`${key} ${name} is ignored`, async () => {
+        const line = change(lines[key]);
+        assert.notEqual(line, lines[key]);
+        assert.deepEqual(await parseLines(parser, line), []);
+      });
+
+    test(`a wound ${name} replaces the hits before it`, async () => {
+      const wound = change(lines.playerWounded).replace('15.19.09:101', '15.19.12:000');
+      for (const last of [lines.playerDied, lines.playerRevived])
+        for (const earlier of [lines.playerDamaged, lines.playerWounded]) {
+          const { data } = (await parseLines(parser, earlier, wound, last)).pop();
+          assert.equal(data.woundTime.toISOString(), '2024-08-03T15:19:12.000Z');
+          assert.equal(data.attackerName, undefined);
+          if (last === lines.playerDied) continue; // has its own attacker and weapon
+          assert.equal(data.attackerEOSID, undefined);
+          assert.equal(data.weapon, undefined);
+          assert.equal(data.damage, undefined);
+        }
     });
   }
 });
@@ -401,8 +538,45 @@ describe('possession', () => {
     assert.equal(events[1].name, 'PLAYER_UNPOSSESS');
     assert.equal(data.playerSuffix, 'TestPlayerOne');
     assert.equal(data.playerEOSID, EOS_1);
-    assert.equal(parser.eventStore.session.TestPlayerOne, undefined);
+    assert.deepEqual(parser.eventStore.session, {});
   });
+
+  test('PLAYER_UNPOSSESS sets switchPossess after a possess in the same chain', async () => {
+    const events = await parseLines(parser, lines.playerPossess, lines.playerUnPossess);
+    assert.equal(events[1].data.switchPossess, true);
+  });
+
+  test('PLAYER_UNPOSSESS does not set switchPossess in another chain', async () => {
+    const later = lines.playerUnPossess.replace('[200]', '[201]');
+    const events = await parseLines(parser, lines.playerPossess, later, lines.playerUnPossess);
+    assert.equal(events[1].data.switchPossess, false);
+    assert.equal(events[2].data.switchPossess, false); // the possess line was already used
+  });
+
+  test('possessing keeps the damage data of a player whose name is the suffix', async () => {
+    const damaged = lines.playerDamaged.replace('TestVictim', 'TestPlayerOne');
+    const wounded = lines.playerWounded.replace('TestVictim', 'TestPlayerOne');
+    const events = await parseLines(
+      parser,
+      damaged,
+      lines.playerPossess,
+      lines.playerUnPossess,
+      wounded
+    );
+    assert.equal(events[3].data.attackerName, 'TestPlayerOne');
+  });
+
+  for (const key of ['playerPossess', 'playerUnPossess']) {
+    test(`${key} stores the suffix of a player who was online before the start`, async () => {
+      await parseLines(parser, lines[key]);
+      assert.equal(parser.eventStore.players[EOS_1].playerSuffix, 'TestPlayerOne');
+
+      // The entry is removed like the entry of a player who joined later.
+      await parseLines(parser, lines.playerDisconnected, lines.newGame);
+      assert.deepEqual(parser.eventStore.players, {});
+      assert.deepEqual(parser.eventStore.disconnected, {});
+    });
+  }
 
   test('PLAYER_UNPOSSESS with INVALID IDs is ignored', async () => {
     const line = lines.playerUnPossess.replace(`EOS: ${EOS_1} steam: ${STEAM_1}`, 'INVALID');
@@ -411,17 +585,6 @@ describe('possession', () => {
 });
 
 describe('known problems', () => {
-  test(
-    'PLAYER_UNPOSSESS sets switchPossess after a possess in the same chain',
-    {
-      todo: 'switchPossess is always false: player-possess.js stores the chain ID under the player name, player-un-possess.js looks it up under the EOS ID'
-    },
-    async () => {
-      const events = await parseLines(parser, lines.playerPossess, lines.playerUnPossess);
-      assert.equal(events[1].data.switchPossess, true);
-    }
-  );
-
   // Real TakeDamage lines posted in PR #409 (a server running the GE mod), names and IDs replaced.
   for (const [label, line] of [
     [
@@ -447,16 +610,4 @@ describe('known problems', () => {
       }
     );
   }
-
-  test(
-    'JOIN_SUCCEEDED without an earlier PLAYER_CONNECTED line',
-    {
-      todo: 'the rule throws a TypeError (player is undefined); the log queue swallows it, so the event is lost'
-    },
-    async () => {
-      const events = await parseLines(parser, lines.playerJoinSucceeded);
-      assert.equal(events.length, 1);
-      assert.equal(events[0].data.playerSuffix, 'TestPlayerOne');
-    }
-  );
 });

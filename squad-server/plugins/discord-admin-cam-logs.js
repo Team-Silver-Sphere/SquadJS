@@ -1,4 +1,4 @@
-import DiscordBasePlugin from './discord-base-plugin.js';
+import DiscordBasePlugin, { steamProfileLink } from './discord-base-plugin.js';
 
 export default class DiscordAdminCamLogs extends DiscordBasePlugin {
   static get description() {
@@ -31,8 +31,8 @@ export default class DiscordAdminCamLogs extends DiscordBasePlugin {
 
     this.adminsInCam = {};
 
-    this.onEntry = this.onEntry.bind(this);
-    this.onExit = this.onExit.bind(this);
+    this.onEntry = this.catchErrors(this.onEntry);
+    this.onExit = this.catchErrors(this.onExit);
   }
 
   async mount() {
@@ -46,6 +46,9 @@ export default class DiscordAdminCamLogs extends DiscordBasePlugin {
   }
 
   async onEntry(info) {
+    // The player is null when they are not in the player list. The event has the same name and ID fields.
+    const player = info.player || info;
+
     await this.sendDiscordMessage({
       embed: {
         title: `Admin Entered Admin Camera`,
@@ -53,17 +56,17 @@ export default class DiscordAdminCamLogs extends DiscordBasePlugin {
         fields: [
           {
             name: "Admin's Name",
-            value: info.player.name,
+            value: player.name,
             inline: true
           },
           {
             name: "Admin's SteamID",
-            value: `[${info.player.steamID}](https://steamcommunity.com/profiles/${info.player.steamID})`,
+            value: steamProfileLink(player.steamID),
             inline: true
           },
           {
             name: "Admin's EosID",
-            value: info.player.eosID,
+            value: player.eosID,
             inline: true
           }
         ],
@@ -73,6 +76,8 @@ export default class DiscordAdminCamLogs extends DiscordBasePlugin {
   }
 
   async onExit(info) {
+    const player = info.player || info;
+
     await this.sendDiscordMessage({
       embed: {
         title: `Admin Left Admin Camera`,
@@ -80,17 +85,17 @@ export default class DiscordAdminCamLogs extends DiscordBasePlugin {
         fields: [
           {
             name: "Admin's Name",
-            value: info.player.name,
+            value: player.name,
             inline: true
           },
           {
             name: "Admin's SteamID",
-            value: `[${info.player.steamID}](https://steamcommunity.com/profiles/${info.player.steamID})`,
+            value: steamProfileLink(player.steamID),
             inline: true
           },
           {
             name: "Admin's EosID",
-            value: info.player.eosID,
+            value: player.eosID,
             inline: true
           },
           {
