@@ -61,7 +61,7 @@ The image [`werewolfboy13/squadjs`](https://hub.docker.com/r/werewolfboy13/squad
 
 After a change in `config.json`, run `docker compose restart`. After a change in `compose.yaml`, run `docker compose up -d`.
 
-To update, run `docker compose pull` and then `docker compose up -d`. The tag `5` gets all 5.x releases. Use a full version, such as `5.1.0`, to choose when to update.
+To update, run `docker compose pull` and then `docker compose up -d`. The tag `5` gets all 5.x releases. Use a full version, such as `5.0.1`, to choose when to update.
 
 * **Log folder:** always use the whole folder, not the log file. If a single file is replaced, the container keeps reading the old one.
 * **Network:** `network_mode: host` lets SquadJS reach a Squad server on the same Linux computer with `"host": "127.0.0.1"`. If neither the Squad server nor a database that SquadJS uses runs on this computer, you can remove this line. `SocketIOAPI` then needs a `ports` entry.

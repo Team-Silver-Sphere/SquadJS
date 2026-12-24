@@ -71,7 +71,7 @@ jobs:
       - name: Check the ARM image
         run: .github/scripts/check-docker-image.sh squadjs:test-arm64
 
-      # The tags 5.1, 5 and latest only move forward: a fix for an older version must not replace a newer one.
+      # The tags 5.0, 5 and latest only move forward: a fix for an older version must not replace a newer one.
       - name: Find the tags that move
         if: github.event_name == 'release'
         id: move
@@ -92,7 +92,7 @@ jobs:
             echo "latest=$(is_newest '')"
           } >> "$GITHUB_OUTPUT"
 
-      # Release v5.1.0 gets the tags 5.1.0, 5.1, 5 and latest. A pre-release only gets its own version.
+      # Release v5.0.1 gets the tags 5.0.1, 5.0, 5 and latest. A pre-release only gets its own version.
       - name: Choose the tags
         if: github.event_name == 'release'
         id: meta
