@@ -58,6 +58,10 @@ in the root folder afterwards to undo that.
 public key, so logins to MySQL 8 or newer without TLS would fail after a restart of the database.
 Dependabot only proposes such a version if it fixes a vulnerability.
 
+SquadJS itself no longer uses `node-fetch`, and `squad-server` does not use `chalk`. Both are listed in
+`squad-server/package.json` because custom plugins import them, and can be removed there in the next
+major version.
+
 ## Tests
 
 Tests use Node.js's built-in test runner (`node:test`), so they need no extra packages. Run them

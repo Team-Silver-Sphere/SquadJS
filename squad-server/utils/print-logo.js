@@ -55,8 +55,8 @@ ${
   error
     ? `\x1b[31mCould not check for a newer version: ${error.message}`
     : outdated
-    ? '\x1b[31mYour SquadJS version is outdated, please consider updating.'
-    : '\x1b[32mYour SquadJS version is up to date.'
+      ? '\x1b[31mYour SquadJS version is outdated, please consider updating.'
+      : '\x1b[32mYour SquadJS version is up to date.'
 }\x1b[0m
 
 \x1b[33mLooking for ways to help protect your server from harmful players?
