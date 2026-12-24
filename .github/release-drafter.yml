@@ -1,4 +1,4 @@
-# Release Drafter (v7) configuration, used by .github/workflows/release-drafter.yml.
+# Release Drafter (v8) configuration, used by .github/workflows/release-drafter.yml.
 
 # Release options
 name-template: 'SquadJS v$RESOLVED_VERSION Release'

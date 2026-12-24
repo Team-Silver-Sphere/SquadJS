@@ -183,7 +183,7 @@ export function startFakeSquadServer(socket, options = {}) {
       pendingCommands.delete(packet.count);
       const answer = responses[command];
       if (answer === null) return;
-      const text = typeof answer === 'function' ? answer(command) : answer ?? '';
+      const text = typeof answer === 'function' ? answer(command) : (answer ?? '');
 
       const packets = [];
       for (let i = 0; i < text.length; i += splitAt) {

@@ -23,6 +23,10 @@ updates:
         update-types:
           - version-update:semver-minor
           - version-update:semver-major
+      # Stays on 2 for custom plugins, see "Dependencies" in CONTRIBUTING.md.
+      - dependency-name: node-fetch
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: github-actions
     directory: /
