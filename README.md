@@ -41,6 +41,41 @@ Documentation has been altered slightly from the `yarn install` normal install f
 4. Configure the `config.json` file. See below for more details.
 5. Start SquadJS by running `node index.js` in your terminal.
 
+#### Installation with Docker
+The image [`werewolfboy13/squadjs`](https://hub.docker.com/r/werewolfboy13/squadjs) contains Node.js and all dependencies, for x64 and ARM (`arm64`) computers.
+
+1. Create a folder with a subfolder `data`, and put your [`config.json`](./config.json) into `data`.
+2. Set `logDir` to `/logs` in `config.json`. If SquadJS reads the log over FTP or SFTP, use the log folder on that server instead, and leave out the `/logs` line in step 3.
+3. Create a file `compose.yaml` next to `data`, with the path to the log folder of your Squad server:
+   ```yaml
+   services:
+     squadjs:
+       image: werewolfboy13/squadjs:5
+       restart: unless-stopped
+       network_mode: host
+       volumes:
+         - ./data:/data
+         - /path/to/SquadGame/Saved/Logs:/logs:ro
+   ```
+4. Start SquadJS by running `docker compose up -d`. To see its output, run `docker compose logs -f`.
+
+After a change in `config.json`, run `docker compose restart`. After a change in `compose.yaml`, run `docker compose up -d`.
+
+To update, run `docker compose pull` and then `docker compose up -d`. The tag `5` gets all 5.x releases. Use a full version, such as `5.0.1`, to choose when to update.
+
+* **Log folder:** always use the whole folder, not the log file. If a single file is replaced, the container keeps reading the old one.
+* **Network:** `network_mode: host` lets SquadJS reach a Squad server on the same Linux computer with `"host": "127.0.0.1"`. If neither the Squad server nor a database that SquadJS uses runs on this computer, you can remove this line. `SocketIOAPI` then needs a `ports` entry.
+* **Files:** relative paths in the config of an SQLite database are in `data`. Use the full path for local admin lists, for example `/data/admins.cfg`.
+* **Permissions:** SquadJS runs as user 1000. It must be able to read `data/config.json` and the log folder, and to write to `data` if you use SQLite, FTP or SFTP. On Linux, `sudo chown -R 1000:1000 data` does that for `data`. To run it as another user, add for example `user: "1001:1001"` to `compose.yaml`.
+* **Custom plugins:** add a volume for each plugin, for example `./my-plugin.js:/app/squad-server/plugins/my-plugin.js:ro`. If a plugin needs another package, save this as `Dockerfile` next to `compose.yaml`, replace the `image` line with `build: .`, and run `docker compose up -d --build`:
+   ```dockerfile
+   FROM werewolfboy13/squadjs:5
+   USER root
+   RUN npm install --prefix /packages gamedig
+   USER node
+   ```
+   To update, run `docker compose build --pull` and then `docker compose up -d`. Packages that SquadJS itself uses, such as `axios` or `discord.js`, always have the version of SquadJS.
+
 **Note** - If you are interested in testing versions of SquadJS not yet released please download/clone the `master` branch. Please also see [here](#versions-and-releases) for more information on our versions and release procedures.
 
 <br>
