@@ -107,6 +107,7 @@ export default class SocketIOAPI extends BasePlugin {
       securityToken: {
         required: true,
         description: 'Your secret token/password for connecting.',
+        secret: true,
         default: '',
         example: 'MySecretPassword'
       }

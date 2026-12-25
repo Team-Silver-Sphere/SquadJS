@@ -1,7 +1,5 @@
 import { setTimeout as delay } from 'timers/promises';
 
-import axios from 'axios';
-
 import EventEmitter from 'core/event-emitter';
 import Logger from 'core/logger';
 import { SQUADJS_API_DOMAIN } from 'core/constants';
@@ -12,10 +10,15 @@ import LogParser from './log-parser/index.js';
 import Rcon from './rcon.js';
 
 import { SQUADJS_VERSION } from './utils/constants.js';
+import { requestWithTimeout } from './utils/get-with-timeout.js';
+import publicPluginConfig from './utils/public-plugin-config.js';
 
 import fetchAdminLists from './utils/admin-lists.js';
 import { isPlayerID, anyIDToPlayer, anyIDsToPlayers } from './utils/any-id.js';
 import { playerIdNames } from 'core/id-parser';
+
+// The plugins are mounted after the first ping, so an API that does not answer must not hold up the start for long.
+const PING_TIMEOUT = 10 * 1000;
 
 export default class SquadServer extends EventEmitter {
   constructor(options = {}) {
@@ -127,6 +130,7 @@ export default class SquadServer extends EventEmitter {
     clearTimeout(this.updateSquadListTimeout);
     clearTimeout(this.updateLayerInformationTimeout);
     clearTimeout(this.updateA2SInformationTimeout);
+    clearTimeout(this.pingSquadJSAPITimeout);
 
     try {
       await this.rcon.disconnect();
@@ -889,35 +893,45 @@ export default class SquadServer extends EventEmitter {
   }
 
   async pingSquadJSAPI() {
-    if (this.pingSquadJSAPITimeout) clearTimeout(this.pingSquadJSAPITimeout);
+    clearTimeout(this.pingSquadJSAPITimeout);
 
     Logger.verbose('SquadServer', 1, 'Pinging SquadJS API...');
 
-    const payload = {
-      // Send information about the server.
-      server: {
-        host: this.options.host,
-        queryPort: this.options.queryPort,
-
-        name: this.serverName,
-        playerCount: this.a2sPlayerCount + this.publicQueue + this.reserveQueue
-      },
-
-      // Send information about SquadJS.
-      squadjs: {
-        version: SQUADJS_VERSION,
-        logReaderMode: this.options.logReaderMode,
-
-        // Send the plugin config so we can see what plugins they're using (none of the config is sensitive).
-        plugins: this.plugins.map((plugin) => ({
-          ...plugin.rawOptions,
-          plugin: plugin.constructor.name
-        }))
-      }
-    };
-
     try {
-      const { data } = await axios.post(SQUADJS_API_DOMAIN + '/api/v1/ping', payload);
+      const payload = {
+        // Send information about the server.
+        server: {
+          host: this.options.host,
+          queryPort: this.options.queryPort,
+
+          name: this.serverName,
+          playerCount: this.a2sPlayerCount + this.publicQueue + this.reserveQueue
+        },
+
+        // Send information about SquadJS.
+        squadjs: {
+          version: SQUADJS_VERSION,
+          logReaderMode: this.options.logReaderMode,
+
+          // Send the plugin config, without secrets, so we can see what plugins they're using.
+          plugins: this.plugins.map(publicPluginConfig)
+        }
+      };
+
+      const { data } = await requestWithTimeout(
+        {
+          method: 'post',
+          url: SQUADJS_API_DOMAIN + '/api/v1/ping',
+          data: payload,
+          maxContentLength: 1024 * 1024,
+          // Behind a proxy, `protocol` is the one of the proxy.
+          beforeRedirect: ({ href }) => {
+            if (!href.startsWith('https:'))
+              throw new Error('Redirected to an address without HTTPS.');
+          }
+        },
+        PING_TIMEOUT
+      );
 
       if (data.error)
         Logger.verbose(
@@ -935,6 +949,9 @@ export default class SquadServer extends EventEmitter {
       Logger.verbose('SquadServer', 1, 'Failed to ping the SquadJS API: ', err.message);
     }
 
+    // During the ping, unwatch() or another ping may have been called.
+    clearTimeout(this.pingSquadJSAPITimeout);
+    if (this.stopped) return;
     this.pingSquadJSAPITimeout = setTimeout(this.pingSquadJSAPI, this.pingSquadJSAPIInterval);
   }
 
