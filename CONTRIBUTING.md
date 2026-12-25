@@ -92,8 +92,13 @@ made-up ones (the IPs in the fixtures are from the documentation range `192.0.2.
 
 `.github/workflows/docker.yml` builds the image for x64 and ARM, and checks it with
 `.github/scripts/check-docker-image.sh`. When a release is published, it also uploads the image to
-Docker Hub as `werewolfboy13/squadjs`, with the version numbers of the release as tags. This needs
-the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
+Docker Hub as `werewolfboy13/squadjs`, with the version numbers of the release as tags.
+
+The secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` belong in the environment `dockerhub`, not in
+the repository secrets, which every workflow on every branch can read. The environment only accepts
+tags that start with `v`, and a tag ruleset lets only admins create or change such tags. Before you
+publish a draft release, check that its target is `master`, or the right branch for a fix of an older
+version: everybody with write access can edit a draft.
 
 New files in the root folder only get into the image when `.dockerignore` lists them.
 
