@@ -976,12 +976,20 @@ Below is a list of scenarios we know may cause some information to be inaccurate
 SquadJS pings the following data to the [SquadJS API](https://github.com/Team-Silver-Sphere/SquadJS-API/) at regular intervals to assist with its development:
 * Squad server IP, query port, name & player count (including queue size).
 * SquadJS version.
-* Log reader mode, i.e. `tail` or `ftp`.
-* Plugin configuration.
+* Log reader mode, i.e. `tail`, `ftp` or `sftp`.
+* Plugin configuration, except for the options listed below.
 
 At this time, this cannot be disabled.
 
-Please note, plugin configurations do **not** and should **not** contain any sensitive information which allows us to collect this information. Any sensitive information, e.g. Discord login tokens, should be included in the `connectors` section of the config which is not sent to our API. It is important that developers of custom plugins maintain this approach to avoid submitting confidential information to our API.
+SquadJS leaves out plugin options that can contain sensitive information:
+* Options that the plugin marks as secret, such as `securityToken` of `SocketIOAPI`.
+* Options with a name that suggests a secret, such as `password`, `token`, `apiKey` or `webhookURL`.
+* Web addresses with a login or with a key as a parameter, and Discord webhooks.
+* Options that the plugin does not define.
+
+The `connectors` section of the config, e.g. with the Discord login token, is not sent either.
+
+SquadJS cannot recognise every secret in the options of custom plugins. Developers of custom plugins should add `secret: true` to every option in `optionsSpecification` that can contain sensitive information.
 
 ## Versions and Releases
 Whilst installing SquadJS you may do the following to obtain slightly different versions:
