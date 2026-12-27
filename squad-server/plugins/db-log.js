@@ -226,17 +226,7 @@ export default class DBLog extends BasePlugin {
       },
       {
         charset: 'utf8mb4',
-        collate: 'utf8mb4_unicode_ci',
-        // The player columns reference DBLog_Players.steamID with ON UPDATE CASCADE. Without these
-        // indexes, every Player upsert scans this table once per foreign key on SQLite.
-        indexes: [
-          {
-            fields: ['attacker']
-          },
-          {
-            fields: ['victim']
-          }
-        ]
+        collate: 'utf8mb4_unicode_ci'
       }
     );
 
@@ -285,13 +275,65 @@ export default class DBLog extends BasePlugin {
       },
       {
         charset: 'utf8mb4',
-        collate: 'utf8mb4_unicode_ci',
+        collate: 'utf8mb4_unicode_ci'
+      }
+    );
+
+    this.models.VehicleDeath = this.options.database.define(
+      'DBLog_VehicleDeath',
+      {
+        id: {
+          type: DataTypes.INTEGER,
+          primaryKey: true,
+          autoIncrement: true
+        },
+        server: {
+          type: DataTypes.INTEGER,
+          allowNull: false
+        },
+        match: {
+          type: DataTypes.INTEGER
+        },
+        time: {
+          type: DataTypes.DATE,
+          allowNull: false
+        },
+        vehicleClass: {
+          type: DataTypes.STRING,
+          allowNull: false
+        },
+        vehicleID: {
+          type: DataTypes.STRING,
+          allowNull: false
+        },
+        damage: {
+          type: DataTypes.FLOAT
+        },
+        damageType: {
+          type: DataTypes.STRING
+        },
+        causer: {
+          type: DataTypes.STRING
+        },
+        healthRemaining: {
+          type: DataTypes.FLOAT
+        },
+        attacker: {
+          type: DataTypes.STRING
+        },
+        attackerEOSID: {
+          type: DataTypes.STRING
+        },
+        attackerName: {
+          type: DataTypes.STRING
+        }
+      },
+      {
+        timestamps: false,
         indexes: [
           {
-            fields: ['attacker']
-          },
-          {
-            fields: ['victim']
+            unique: true,
+            fields: ['server', 'match', 'vehicleID']
           }
         ]
       }
@@ -351,18 +393,7 @@ export default class DBLog extends BasePlugin {
       },
       {
         charset: 'utf8mb4',
-        collate: 'utf8mb4_unicode_ci',
-        indexes: [
-          {
-            fields: ['attacker']
-          },
-          {
-            fields: ['victim']
-          },
-          {
-            fields: ['reviver']
-          }
-        ]
+        collate: 'utf8mb4_unicode_ci'
       }
     );
 
@@ -387,6 +418,11 @@ export default class DBLog extends BasePlugin {
     });
 
     this.models.Server.hasMany(this.models.Death, {
+      foreignKey: { name: 'server', allowNull: false },
+      onDelete: 'CASCADE'
+    });
+
+    this.models.Server.hasMany(this.models.VehicleDeath, {
       foreignKey: { name: 'server', allowNull: false },
       onDelete: 'CASCADE'
     });
@@ -417,6 +453,12 @@ export default class DBLog extends BasePlugin {
     this.models.Player.hasMany(this.models.Death, {
       sourceKey: 'steamID',
       foreignKey: { name: 'victim' },
+      onDelete: 'CASCADE'
+    });
+
+    this.models.Player.hasMany(this.models.VehicleDeath, {
+      sourceKey: 'steamID',
+      foreignKey: { name: 'attacker' },
       onDelete: 'CASCADE'
     });
 
@@ -458,6 +500,11 @@ export default class DBLog extends BasePlugin {
       onDelete: 'CASCADE'
     });
 
+    this.models.Match.hasMany(this.models.VehicleDeath, {
+      foreignKey: { name: 'match' },
+      onDelete: 'CASCADE'
+    });
+
     this.models.Match.hasMany(this.models.Revive, {
       foreignKey: { name: 'match' },
       onDelete: 'CASCADE'
@@ -469,22 +516,16 @@ export default class DBLog extends BasePlugin {
     this.onPlayerConnected = this.onPlayerConnected.bind(this);
     this.onPlayerWounded = this.onPlayerWounded.bind(this);
     this.onPlayerDied = this.onPlayerDied.bind(this);
+    this.onVehicleDestroyed = this.onVehicleDestroyed.bind(this);
     this.onPlayerRevived = this.onPlayerRevived.bind(this);
     this.migrateSteamUsersIntoPlayers = this.migrateSteamUsersIntoPlayers.bind(this);
     this.dropAllForeignKeys = this.dropAllForeignKeys.bind(this);
   }
 
-  createModel(name, schema, options = {}) {
+  createModel(name, schema) {
     this.models[name] = this.options.database.define(`DBLog_${name}`, schema, {
-      timestamps: false,
-      ...options
+      timestamps: false
     });
-  }
-
-  getPlayerConflictFields(player) {
-    // Players from the Epic Games Store have no Steam ID. A NULL steamID never conflicts, so their upsert
-    // would insert a second row and fail on the unique eosID.
-    return player.steamID ? ['steamID'] : ['eosID'];
   }
 
   async prepareToMount() {
@@ -496,6 +537,7 @@ export default class DBLog extends BasePlugin {
     await this.models.Player.sync();
     await this.models.Wound.sync();
     await this.models.Death.sync();
+    await this.models.VehicleDeath.sync();
     await this.models.Revive.sync();
   }
 
@@ -517,17 +559,19 @@ export default class DBLog extends BasePlugin {
     this.server.on('PLAYER_CONNECTED', this.onPlayerConnected);
     this.server.on('PLAYER_WOUNDED', this.onPlayerWounded);
     this.server.on('PLAYER_DIED', this.onPlayerDied);
+    this.server.on('VEHICLE_DESTROYED', this.onVehicleDestroyed);
     this.server.on('PLAYER_REVIVED', this.onPlayerRevived);
   }
 
   async unmount() {
-    this.server.removeListener('TICK_RATE', this.onTickRate);
-    this.server.removeListener('UPDATED_A2S_INFORMATION', this.onTickRate);
-    this.server.removeListener('NEW_GAME', this.onNewGame);
-    this.server.removeListener('PLAYER_CONNECTED', this.onPlayerConnected);
-    this.server.removeListener('PLAYER_WOUNDED', this.onPlayerWounded);
-    this.server.removeListener('PLAYER_DIED', this.onPlayerDied);
-    this.server.removeListener('PLAYER_REVIVED', this.onPlayerRevived);
+    this.server.removeEventListener('TICK_RATE', this.onTickRate);
+    this.server.removeEventListener('UPDATED_A2S_INFORMATION', this.onTickRate);
+    this.server.removeEventListener('NEW_GAME', this.onNewGame);
+    this.server.removeEventListener('PLAYER_CONNECTED', this.onPlayerConnected);
+    this.server.removeEventListener('PLAYER_WOUNDED', this.onPlayerWounded);
+    this.server.removeEventListener('PLAYER_DIED', this.onPlayerDied);
+    this.server.removeEventListener('VEHICLE_DESTROYED', this.onVehicleDestroyed);
+    this.server.removeEventListener('PLAYER_REVIVED', this.onPlayerRevived);
   }
 
   async onTickRate(info) {
@@ -575,7 +619,7 @@ export default class DBLog extends BasePlugin {
           lastName: info.attacker.name
         },
         {
-          conflictFields: this.getPlayerConflictFields(info.attacker)
+          conflictFields: ['steamID']
         }
       );
     if (info.victim)
@@ -586,7 +630,7 @@ export default class DBLog extends BasePlugin {
           lastName: info.victim.name
         },
         {
-          conflictFields: this.getPlayerConflictFields(info.victim)
+          conflictFields: ['steamID']
         }
       );
 
@@ -617,7 +661,7 @@ export default class DBLog extends BasePlugin {
           lastName: info.attacker.name
         },
         {
-          conflictFields: this.getPlayerConflictFields(info.attacker)
+          conflictFields: ['steamID']
         }
       );
     if (info.victim)
@@ -628,7 +672,7 @@ export default class DBLog extends BasePlugin {
           lastName: info.victim.name
         },
         {
-          conflictFields: this.getPlayerConflictFields(info.victim)
+          conflictFields: ['steamID']
         }
       );
 
@@ -651,6 +695,44 @@ export default class DBLog extends BasePlugin {
     });
   }
 
+  async onVehicleDestroyed(info) {
+    const attackerSteamID = info.attacker?.steamID || info.attackerSteamID || null;
+    const attackerEOSID = info.attacker?.eosID || info.attackerEOSID || null;
+    const attackerName = info.attacker?.name || info.attackerName || null;
+
+    if (attackerSteamID) {
+      await this.models.Player.upsert(
+        {
+          steamID: attackerSteamID,
+          ...(attackerEOSID ? { eosID: attackerEOSID } : {}),
+          ...(attackerName ? { lastName: attackerName } : {})
+        },
+        {
+          conflictFields: ['steamID']
+        }
+      );
+    }
+
+    await this.models.VehicleDeath.findOrCreate({
+      where: {
+        server: this.options.overrideServerID || this.server.id,
+        match: this.match ? this.match.id : null,
+        vehicleID: info.vehicleID
+      },
+      defaults: {
+        time: info.time,
+        vehicleClass: info.vehicleClass,
+        damage: info.damage,
+        damageType: info.damageType,
+        causer: info.causer,
+        healthRemaining: info.healthRemaining,
+        attacker: attackerSteamID,
+        attackerEOSID,
+        attackerName
+      }
+    });
+  }
+
   async onPlayerRevived(info) {
     if (info.attacker)
       await this.models.Player.upsert(
@@ -660,7 +742,7 @@ export default class DBLog extends BasePlugin {
           lastName: info.attacker.name
         },
         {
-          conflictFields: this.getPlayerConflictFields(info.attacker)
+          conflictFields: ['steamID']
         }
       );
     if (info.victim)
@@ -671,7 +753,7 @@ export default class DBLog extends BasePlugin {
           lastName: info.victim.name
         },
         {
-          conflictFields: this.getPlayerConflictFields(info.victim)
+          conflictFields: ['steamID']
         }
       );
     if (info.reviver)
@@ -682,7 +764,7 @@ export default class DBLog extends BasePlugin {
           lastName: info.reviver.name
         },
         {
-          conflictFields: this.getPlayerConflictFields(info.reviver)
+          conflictFields: ['steamID']
         }
       );
 
@@ -718,7 +800,7 @@ export default class DBLog extends BasePlugin {
         lastIP: info.ip
       },
       {
-        conflictFields: this.getPlayerConflictFields(info.player)
+        conflictFields: ['steamID']
       }
     );
   }
@@ -727,11 +809,6 @@ export default class DBLog extends BasePlugin {
     try {
       const steamUsersCount = await this.models.SteamUser.count();
       const playersCount = await this.models.Player.count();
-
-      if (steamUsersCount === 0) {
-        this.verbose(1, `Skipping migration from SteamUsers to Players: there are no SteamUsers.`);
-        return;
-      }
 
       if (steamUsersCount < playersCount) {
         this.verbose(
